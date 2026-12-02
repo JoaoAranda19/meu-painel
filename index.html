@@ -305,6 +305,12 @@ main{padding-bottom:calc(80px + env(safe-area-inset-bottom))}
 #toast{bottom:calc(24px + env(safe-area-inset-bottom))}
 
 /* Boas-vindas */
+.ou{display:flex;align-items:center;gap:12px;width:100%;color:var(--subtle);font-size:13px}
+.ou::before,.ou::after{content:"";flex:1;height:1px;background:var(--border)}
+.colar{display:flex;flex-direction:column;gap:8px;width:100%;text-align:left}
+.colar label{font-size:14px;font-weight:600}
+.colar textarea{min-height:80px;resize:vertical;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:16px;word-break:break-all}
+.colar .btn{align-self:stretch}
 .boas-vindas{max-width:520px;margin:6vh auto 0;text-align:center;display:flex;flex-direction:column;align-items:center;gap:var(--sp-3)}
 .boas-vindas h2{margin:var(--sp-2) 0 0;font-size:24px;outline:none}
 .boas-vindas p{margin:0;color:var(--muted)}
@@ -434,13 +440,19 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
       <p>Para começar, importe o arquivo <strong>meus-dados-financas.json</strong> com os dados da sua planilha, ou um backup completo do painel. Os dados ficam salvos só neste aparelho.</p>
       <label class="btn prim" for="arqInicial" tabindex="0" role="button" id="lblInicial"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Escolher arquivo</label>
       <input class="sr-only" type="file" id="arqInicial" tabindex="-1">
+      <div class="ou" aria-hidden="true"><span>ou</span></div>
+      <div class="colar">
+        <label for="codInicial">Cole o código de importação</label>
+        <textarea id="codInicial" class="inp" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="MEUPAINEL1.…" aria-describedby="msgInicial"></textarea>
+        <button class="btn prim" type="button" id="btnCodInicial">Importar código</button>
+      </div>
       <p id="msgInicial" class="ajuda" aria-live="polite"></p>
       <details class="como">
-        <summary>Como colocar o arquivo no iPhone</summary>
+        <summary>Como importar pelo código (mais fácil no iPhone)</summary>
         <ol>
-          <li>No computador, mande o arquivo para você mesmo (e-mail, WhatsApp) ou salve no iCloud Drive.</li>
-          <li>No iPhone, abra o arquivo e toque em Compartilhar › <strong>Salvar em Arquivos</strong>.</li>
-          <li>Volte aqui, toque em <strong>Escolher arquivo</strong> e selecione o arquivo salvo.</li>
+          <li>No computador, abra o arquivo <strong>codigo-para-celular.txt</strong>, copie todo o texto e mande para você mesmo (WhatsApp ou e-mail).</li>
+          <li>No iPhone, toque e segure a mensagem › <strong>Copiar</strong>.</li>
+          <li>Volte aqui, toque no campo acima, escolha <strong>Colar</strong> e toque em <strong>Importar código</strong>.</li>
         </ol>
       </details>
     </div>
@@ -638,6 +650,14 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
         <p>Quando a planilha mudar, importe o novo <strong>meus-dados-financas.json</strong>. Seus lançamentos, metas e hábitos são mantidos.</p>
         <label class="btn" for="arqPlanilha" tabindex="0" role="button" id="lblPlanilha"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Atualizar planilha</label>
         <input class="sr-only" type="file" id="arqPlanilha" tabindex="-1">
+        <details class="como">
+          <summary>Ou colar código</summary>
+          <div class="colar" style="margin-top:8px">
+            <label class="sr-only" for="codPlanilha">Código de importação</label>
+            <textarea id="codPlanilha" class="inp" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="MEUPAINEL1.…"></textarea>
+            <button class="btn" type="button" id="btnCodPlanilha">Atualizar com o código</button>
+          </div>
+        </details>
       </div>
       <div class="card">
         <h3 style="margin:0">Apagar tudo</h3>
@@ -781,7 +801,11 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
 <script>
 /* App instalável: registra o service worker (só na versão publicada, com <html data-app>) */
 if(document.documentElement.dataset.app && 'serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))){
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  const jaTinhaVersao = !!navigator.serviceWorker.controller;
+  let recarregando = false;
+  // Quando uma versão nova do app assume, recarrega uma vez para mostrar a atualização
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if(jaTinhaVersao && !recarregando){ recarregando = true; location.reload(); } });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {}); });
 }
 </script>
 <script>
@@ -832,7 +856,19 @@ function lerPlanilhaSalva(){
 const DATA = EMBUTIDA || lerPlanilhaSalva();
 if(!DATA){ boasVindas(); return; }
 
-/** Primeira abertura no celular: pede o arquivo de dados (ou um backup completo) */
+/**
+ * Código de texto para importar sem arquivo: "MEUPAINEL1." + base64 do JSON (UTF-8).
+ * Aceita também o JSON colado direto. Lança erro se o texto não for válido.
+ */
+function lerCodigo(txt){
+  const t = String(txt || '').trim();
+  if(t.startsWith('{')) return JSON.parse(t);
+  const m = t.replace(/\s+/g, '').match(/^MEUPAINEL1\.([A-Za-z0-9+/=_-]+)$/);
+  if(!m) throw new Error('codigo');
+  const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+}
+/** Primeira abertura no celular: pede o arquivo de dados, o código ou um backup completo */
 function boasVindas(){
   document.getElementById('menuBtn').hidden = true;
   document.querySelectorAll('.view').forEach(s => { s.hidden = true; });
@@ -841,12 +877,23 @@ function boasVindas(){
   const inp = document.getElementById('arqInicial'), msg = document.getElementById('msgInicial'), lbl = document.getElementById('lblInicial');
   const erro = t => { msg.textContent = t; msg.className = 'erro'; };
   lbl.addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); inp.click(); } });
+  document.getElementById('btnCodInicial').addEventListener('click', () => {
+    const cod = document.getElementById('codInicial');
+    if(!cod.value.trim()){ cod.focus(); return erro('Cole o código no campo acima.'); }
+    let o;
+    try{ o = lerCodigo(cod.value); }
+    catch(e){ cod.focus(); return erro('Código incompleto ou inválido. Copie a mensagem inteira (começa com MEUPAINEL1.) e cole de novo.'); }
+    importar(o);
+  });
   inp.addEventListener('change', async () => {
     const arq = inp.files[0]; inp.value = ''; if(!arq) return;
     msg.textContent = 'Lendo o arquivo…'; msg.className = 'ajuda';
     let o;
     try{ o = JSON.parse(await arq.text()); }
     catch(e){ return erro('Esse arquivo não é um JSON válido. Escolha o meus-dados-financas.json ou um backup do painel.'); }
+    importar(o);
+  });
+  async function importar(o){
     const plan = planilhaDoArquivo(o);
     if(!plan) return erro('Esse arquivo não tem os dados da planilha. Escolha o meus-dados-financas.json ou um backup completo do painel.');
     try{
@@ -855,7 +902,7 @@ function boasVindas(){
       if(navigator.storage && navigator.storage.persist) await navigator.storage.persist().catch(() => false);
     }catch(e){ return erro('Não foi possível salvar neste aparelho. Verifique se o modo privado está desligado e tente de novo.'); }
     location.reload();
-  });
+  }
 }
 
 /* ============================================================
@@ -1836,7 +1883,18 @@ $('#arqImport').addEventListener('change', async e => {
     recalcular(); renderBackup(); avisar('Backup importado.');
   }
 });
-/* Atualizar os dados da planilha (app do celular) */
+/* Atualizar os dados da planilha (app do celular) — por código colado */
+$('#btnCodPlanilha').addEventListener('click', async () => {
+  const cod = $('#codPlanilha');
+  let obj; try{ obj = lerCodigo(cod.value); }catch(err){ avisar('Código incompleto ou inválido. Copie a mensagem inteira e cole de novo.'); cod.focus(); return; }
+  const plan = planilhaDoArquivo(obj);
+  if(!plan){ avisar('Esse código não tem os dados da planilha. Nada foi alterado.'); return; }
+  if(await confirmar('Atualizar a planilha?', 'Os dados da planilha serão trocados pelos do código. Seus lançamentos, ajustes de diário, metas e hábitos continuam.', 'Atualizar')){
+    try{ localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(plan))); }catch(err){ mostrarAvisoStorage(); return; }
+    location.reload();
+  }
+});
+/* Atualizar os dados da planilha (app do celular) — por arquivo */
 $('#lblPlanilha').addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); $('#arqPlanilha').click(); } });
 $('#arqPlanilha').addEventListener('change', async e => {
   const arq = e.target.files[0]; e.target.value = ''; if(!arq) return;
