@@ -1,5 +1,5 @@
 /* Service worker do Meu painel: guarda o app no aparelho para funcionar offline. */
-const CACHE = 'meu-painel-c52399acc3';
+const CACHE = 'meu-painel-9d896680bf';
 const ARQUIVOS = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

@@ -346,6 +346,22 @@ main{padding-bottom:calc(80px + env(safe-area-inset-bottom))}
 .dia-saldo{margin:var(--sp-3) 0;font-size:15px}
 #dlgDia .lanc-lista{max-height:40vh;overflow-y:auto}
 
+/* Lançamentos editados/removidos, economia e ajustes */
+.lanc-lista li .icon-btn{width:40px;height:40px;color:var(--muted)}
+.lanc-lista li.removido .lanc-txt strong,.lanc-lista li.removido .lanc-val{opacity:.5;text-decoration:line-through}
+.tag.mini{padding:1px 7px;font-size:11px;vertical-align:1px}
+button.eco-item{all:unset;box-sizing:border-box;display:block;width:100%;cursor:pointer;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-sm);
+  padding:10px 12px;font-size:14px;transition:border-color var(--t-fast)}
+button.eco-item:hover{border-color:var(--border-strong)}
+button.eco-item:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+button.eco-item span{display:block;color:var(--muted);font-size:12px}
+button.eco-item.sem{color:var(--subtle)}
+.eco-lista li{background:none;border:0;padding:0}
+.perfil{display:flex;flex-direction:column;gap:var(--sp-3)}
+.perfil .btn{align-self:flex-start}
+#btnRemoverPlanilha{align-self:flex-start;white-space:normal;text-align:left;min-height:44px}
+select:disabled,.seg button:disabled{opacity:.55;cursor:not-allowed}
+
 /* Avisos, toast e diálogos */
 #avisoStorage{background:var(--warn-soft);color:var(--warn);border-bottom:1px solid rgba(251,191,36,.3);padding:10px 20px;font-size:14px;text-align:center}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1E3052;border:1px solid var(--border-strong);color:var(--text);padding:12px 18px;border-radius:var(--r);
@@ -425,34 +441,40 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     <li><a href="#metas" data-view="metas"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>Metas</a></li>
     <li><a href="#habitos" data-view="habitos"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>Hábitos</a></li>
     <li class="sep" role="presentation"></li>
-    <li><a href="#backup" data-view="backup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v8"/><path d="m16 6-4 4-4-4"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 18h.01M10 18h.01"/></svg>Backup</a></li>
+    <li><a href="#ajustes" data-view="ajustes"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.7l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>Ajustes</a></li>
   </ul>
-  <div class="drawer-foot">Metas e hábitos ficam salvos neste navegador. As finanças vêm da planilha 2026–2027.</div>
+  <div class="drawer-foot">Tudo fica salvo só neste aparelho. Faça backup em Ajustes de vez em quando.</div>
 </nav>
 
 <main id="conteudo" tabindex="-1">
 
-  <!-- ===================== BOAS-VINDAS (app no celular, sem dados ainda) ===================== -->
+  <!-- ===================== BOAS-VINDAS (primeira abertura) ===================== -->
   <section class="view" id="v-boasvindas" data-titulo="Bem-vindo" hidden>
     <div class="card boas-vindas">
       <span class="marca-logo grande"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 7 13.5 15.5 8.5 10.5 2 17"/><path d="M16 7h6v6"/></svg></span>
       <h2 tabindex="-1">Bem-vindo ao seu painel</h2>
-      <p>Para começar, importe o arquivo <strong>meus-dados-financas.json</strong> com os dados da sua planilha, ou um backup completo do painel. Os dados ficam salvos só neste aparelho.</p>
-      <label class="btn prim" for="arqInicial" tabindex="0" role="button" id="lblInicial"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Escolher arquivo</label>
-      <input class="sr-only" type="file" id="arqInicial" tabindex="-1">
-      <div class="ou" aria-hidden="true"><span>ou</span></div>
+      <p>Organize finanças, economias, metas e hábitos num lugar só. Tudo fica salvo só neste aparelho.</p>
       <div class="colar">
-        <label for="codInicial">Cole o código de importação</label>
-        <textarea id="codInicial" class="inp" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="MEUPAINEL1.…" aria-describedby="msgInicial"></textarea>
-        <button class="btn prim" type="button" id="btnCodInicial">Importar código</button>
+        <label for="nomeInicial">Como você quer ser chamado? <span class="opc">(opcional)</span></label>
+        <input id="nomeInicial" class="inp" maxlength="40" autocomplete="given-name" placeholder="Seu nome">
       </div>
+      <button class="btn prim" type="button" id="btnComecar" style="align-self:stretch">Começar do zero</button>
+      <p class="ajuda">Você começa com tudo vazio e lança suas entradas e saídas. Dá para importar uma planilha depois, em Ajustes.</p>
       <p id="msgInicial" class="ajuda" aria-live="polite"></p>
-      <details class="como">
-        <summary>Como importar pelo código (mais fácil no iPhone)</summary>
+      <div class="ou" aria-hidden="true"><span>ou</span></div>
+      <details class="como" id="importarInicial">
+        <summary>Já tenho dados para importar</summary>
+        <div class="colar" style="margin-top:10px">
+          <label for="codInicial">Cole o código de importação</label>
+          <textarea id="codInicial" class="inp" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="MEUPAINEL1.…" aria-describedby="msgInicial"></textarea>
+          <button class="btn prim" type="button" id="btnCodInicial">Importar código</button>
+          <label class="btn" for="arqInicial" tabindex="0" role="button" id="lblInicial"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Escolher arquivo (.json ou backup)</label>
+          <input class="sr-only" type="file" id="arqInicial" tabindex="-1">
+        </div>
         <ol>
-          <li>No computador, abra o arquivo <strong>codigo-para-celular.txt</strong>, copie todo o texto e mande para você mesmo (WhatsApp ou e-mail).</li>
-          <li>No iPhone, toque e segure a mensagem › <strong>Copiar</strong>.</li>
-          <li>Volte aqui, toque no campo acima, escolha <strong>Colar</strong> e toque em <strong>Importar código</strong>.</li>
+          <li>No computador, abra o <strong>codigo-para-celular.txt</strong>, copie todo o texto e mande para você mesmo (WhatsApp ou e-mail).</li>
+          <li>No celular, toque e segure a mensagem › <strong>Copiar</strong>.</li>
+          <li>Volte aqui, cole no campo acima e toque em <strong>Importar código</strong>.</li>
         </ol>
       </details>
     </div>
@@ -571,7 +593,9 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
   <section class="view" id="v-economia" data-titulo="Economia" hidden>
     <div class="view-head">
       <div><h2 tabindex="-1">Economia</h2><p id="ecoSub">Quanto você guardou de cada entrada.</p></div>
+      <button type="button" class="btn prim" id="btnNovaEco"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Adicionar economia</button>
     </div>
+    <div class="fin-barra"><div class="seg" role="group" aria-label="Ano" id="ecoAnos"></div></div>
     <div class="kpis k3 num" id="ecoKpis"></div>
     <div class="card secao">
       <div class="card-head" style="flex-wrap:wrap">
@@ -582,6 +606,7 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     </div>
     <div class="secao">
       <h3>Mês a mês</h3>
+      <p class="ajuda" style="margin:-6px 0 10px">Toque num mês para mudar os valores ou ver as economias adicionadas.</p>
       <ul class="eco-lista num" id="ecoLista"></ul>
     </div>
   </section>
@@ -627,41 +652,54 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     </div>
   </section>
 
-  <!-- ===================== BACKUP ===================== -->
-  <section class="view" id="v-backup" data-titulo="Backup" hidden>
+  <!-- ===================== AJUSTES ===================== -->
+  <section class="view" id="v-ajustes" data-titulo="Ajustes" hidden>
     <div class="view-head">
-      <div><h2 tabindex="-1">Backup</h2><p>Metas e hábitos ficam só neste navegador. Exporte de vez em quando.</p></div>
+      <div><h2 tabindex="-1">Ajustes</h2><p>Seu perfil, os dados da planilha e o backup. Tudo fica salvo só neste aparelho.</p></div>
     </div>
     <div class="backup-grid">
       <div class="card">
-        <h3 style="margin:0">Exportar</h3>
-        <p>Baixa um arquivo .json com metas, hábitos e histórico.</p>
-        <p class="num" id="resumoDados" style="color:var(--text)"></p>
-        <button class="btn prim" type="button" id="btnExportar"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>Exportar backup</button>
-      </div>
-      <div class="card">
-        <h3 style="margin:0">Importar</h3>
-        <p>Substitui as metas e os hábitos atuais pelos do arquivo. Você confirma antes.</p>
-        <label class="btn" for="arqImport" tabindex="0" role="button" id="lblImport"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Escolher arquivo</label>
-        <input class="sr-only" type="file" id="arqImport" tabindex="-1">
+        <h3 style="margin:0">Perfil</h3>
+        <form id="formPerfil" class="perfil" novalidate>
+          <div class="campo"><label for="cfgNome">Seu nome <span class="opc">(aparece na saudação)</span></label>
+            <input id="cfgNome" maxlength="40" autocomplete="given-name"></div>
+          <div class="campo"><label for="cfgDiario">Gasto diário padrão (R$)</label>
+            <input id="cfgDiario" inputmode="decimal" autocomplete="off" aria-describedby="ajudaCfgDiario erroCfg">
+            <p class="ajuda" id="ajudaCfgDiario">Reservado todos os dias, a partir de quando você começou a usar o app, nos meses que não vêm da planilha. Use 0 para não reservar nada.</p>
+            <p class="erro" id="erroCfg" aria-live="polite"></p></div>
+          <button class="btn prim" type="submit">Salvar perfil</button>
+        </form>
       </div>
       <div class="card" id="cardPlanilha" hidden>
-        <h3 style="margin:0">Dados da planilha</h3>
-        <p>Quando a planilha mudar, importe o novo <strong>meus-dados-financas.json</strong>. Seus lançamentos, metas e hábitos são mantidos.</p>
-        <label class="btn" for="arqPlanilha" tabindex="0" role="button" id="lblPlanilha"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Atualizar planilha</label>
+        <h3 style="margin:0" id="tituloPlanilha">Dados da planilha</h3>
+        <p id="textoPlanilha"></p>
+        <label class="btn" for="arqPlanilha" tabindex="0" role="button" id="lblPlanilha"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg><span id="rotuloPlanilha">Atualizar planilha</span></label>
         <input class="sr-only" type="file" id="arqPlanilha" tabindex="-1">
         <details class="como">
           <summary>Ou colar código</summary>
           <div class="colar" style="margin-top:8px">
             <label class="sr-only" for="codPlanilha">Código de importação</label>
             <textarea id="codPlanilha" class="inp" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="MEUPAINEL1.…"></textarea>
-            <button class="btn" type="button" id="btnCodPlanilha">Atualizar com o código</button>
+            <button class="btn" type="button" id="btnCodPlanilha">Usar este código</button>
           </div>
         </details>
+        <button class="btn ghost" type="button" id="btnRemoverPlanilha" hidden>Remover a planilha e seguir só com meus lançamentos</button>
+      </div>
+      <div class="card">
+        <h3 style="margin:0">Exportar backup</h3>
+        <p>Gera um arquivo com tudo: perfil, lançamentos, economias, metas, hábitos e a planilha. Serve para restaurar ou passar para outro aparelho.</p>
+        <p class="num" id="resumoDados" style="color:var(--text)"></p>
+        <button class="btn prim" type="button" id="btnExportar"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>Exportar backup</button>
+      </div>
+      <div class="card">
+        <h3 style="margin:0">Importar backup</h3>
+        <p>Substitui os dados atuais pelos do arquivo. Você confirma antes.</p>
+        <label class="btn" for="arqImport" tabindex="0" role="button" id="lblImport"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Escolher arquivo</label>
+        <input class="sr-only" type="file" id="arqImport" tabindex="-1">
       </div>
       <div class="card">
         <h3 style="margin:0">Apagar tudo</h3>
-        <p>Remove metas, hábitos, histórico e os lançamentos e ajustes de diário feitos no app. A planilha original não é afetada.</p>
+        <p id="textoApagar"></p>
         <button class="btn perigo" type="button" id="btnApagar"><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>Apagar tudo</button>
       </div>
     </div>
@@ -683,10 +721,65 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
   </form>
 </dialog>
 
+<!-- Diálogo: adicionar economia -->
+<dialog id="dlgEco" aria-labelledby="dlgEcoTitulo">
+  <form class="dlg" id="formEco" novalidate>
+    <h2 id="dlgEcoTitulo">Adicionar economia</h2>
+    <p class="dlg-sub">Registre um valor que você guardou (poupança, investimento, reserva).</p>
+    <div class="form-grid">
+      <div class="campo full">
+        <label for="eValor">Valor guardado (R$)</label>
+        <input id="eValor" inputmode="decimal" autocomplete="off" placeholder="0,00" aria-describedby="erroEco">
+        <p class="erro" id="erroEco" aria-live="polite"></p>
+      </div>
+      <div class="campo full">
+        <label for="eDesc">Descrição <span class="opc">(opcional)</span></label>
+        <input id="eDesc" maxlength="80" autocomplete="off" placeholder="Ex.: poupança, reserva de emergência">
+      </div>
+      <div class="campo"><label for="eMes">Mês</label><select id="eMes"></select></div>
+      <div class="campo"><label for="eAno">Ano</label><select id="eAno"></select></div>
+    </div>
+    <div class="acoes">
+      <button class="btn ghost" type="button" id="eCancelar">Cancelar</button>
+      <button class="btn prim" type="submit">Adicionar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Diálogo: editar um mês da economia -->
+<dialog id="dlgEcoMes" aria-labelledby="dlgEcoMesTitulo">
+  <form class="dlg" id="formEcoMes" novalidate>
+    <h2 id="dlgEcoMesTitulo">Economia do mês</h2>
+    <div class="form-grid" style="margin-top:12px">
+      <div class="campo full">
+        <label for="emEntradas">Entradas do mês (R$)</label>
+        <input id="emEntradas" inputmode="decimal" autocomplete="off" aria-describedby="ajudaEmEntradas">
+        <p class="ajuda" id="ajudaEmEntradas"></p>
+      </div>
+      <div class="campo full">
+        <label for="emBase">Valor guardado no mês (R$)</label>
+        <input id="emBase" inputmode="decimal" autocomplete="off" aria-describedby="ajudaEmBase erroEcoMes">
+        <p class="ajuda" id="ajudaEmBase"></p>
+        <p class="erro" id="erroEcoMes" aria-live="polite"></p>
+      </div>
+      <div class="full">
+        <h3 class="sub-h" style="margin:0 0 6px">Economias adicionadas</h3>
+        <ul class="lanc-lista num" id="emLista"></ul>
+      </div>
+    </div>
+    <div class="acoes">
+      <button class="btn ghost esq" type="button" id="emRestaurar" hidden>Voltar ao original</button>
+      <button class="btn ghost" type="button" id="emCancelar">Cancelar</button>
+      <button class="btn prim" type="submit">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Diálogo de lançamento (entrada ou saída) -->
 <dialog id="dlgLanc" aria-labelledby="dlgLancTitulo">
   <form class="dlg" id="formLanc" novalidate>
     <h2 id="dlgLancTitulo">Nova entrada</h2>
+    <p class="dlg-sub" id="lInfo" hidden></p>
     <div class="seg tipo-seg" role="group" aria-label="Tipo de lançamento" id="lTipo">
       <button type="button" data-tipo="e">Entrada</button>
       <button type="button" data-tipo="s">Saída</button>
@@ -712,6 +805,7 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     </div>
     <div class="acoes">
       <button class="btn perigo esq" type="button" id="lExcluir" hidden>Excluir</button>
+      <button class="btn ghost" type="button" id="lRestaurar" hidden>Voltar ao original</button>
       <button class="btn ghost" type="button" id="lCancelar">Cancelar</button>
       <button class="btn prim" type="submit" id="lSalvar">Adicionar</button>
     </div>
@@ -853,8 +947,13 @@ function lerPlanilhaSalva(){
   try{ const o = JSON.parse(localStorage.getItem(CHAVE_PLANILHA) || 'null'); return planilhaValida(o) ? o : null; }
   catch(e){ return null; }
 }
-const DATA = EMBUTIDA || lerPlanilhaSalva();
-if(!DATA){ boasVindas(); return; }
+const CHAVE_ESTADO = 'painel_metas_habitos_v1';
+const CHAVE_INICIADO = 'painel_iniciado_v1';
+const PLANILHA = EMBUTIDA || lerPlanilhaSalva();   // null quando a pessoa começou do zero
+let iniciado = false;
+try{ iniciado = !!localStorage.getItem(CHAVE_INICIADO); }catch(e){}
+if(!PLANILHA && !iniciado){ boasVindas(); return; }
+const DATA = PLANILHA || {anos:{}, conferencia:{}, economia:null};
 
 /**
  * Código de texto para importar sem arquivo: "MEUPAINEL1." + base64 do JSON (UTF-8).
@@ -868,14 +967,33 @@ function lerCodigo(txt){
   const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
   return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
 }
-/** Primeira abertura no celular: pede o arquivo de dados, o código ou um backup completo */
+/** Primeira abertura: começar do zero ou importar dados (arquivo, código ou backup completo) */
 function boasVindas(){
   document.getElementById('menuBtn').hidden = true;
   document.querySelectorAll('.view').forEach(s => { s.hidden = true; });
   document.getElementById('tituloPagina').textContent = 'Bem-vindo';
   document.getElementById('v-boasvindas').hidden = false;
   const inp = document.getElementById('arqInicial'), msg = document.getElementById('msgInicial'), lbl = document.getElementById('lblInicial');
+  const nomeEl = document.getElementById('nomeInicial');
   const erro = t => { msg.textContent = t; msg.className = 'erro'; };
+  /** Grava o nome, o estado inicial (ou o do backup) e marca o app como iniciado */
+  function marcarInicio(doBackup){
+    const nome = nomeEl.value.trim().slice(0, 40);
+    let base = doBackup || {};
+    if(!doBackup){ try{ base = JSON.parse(localStorage.getItem(CHAVE_ESTADO) || '{}') || {}; }catch(e){ base = {}; } }
+    const est = {versao:3, metas:[], habitos:[], historico:{}, ...base};
+    const hj = new Date(), inicio = `${hj.getFullYear()}-${String(hj.getMonth() + 1).padStart(2, '0')}-${String(hj.getDate()).padStart(2, '0')}`;
+    est.config = {...(est.config || {}), ...(nome ? {nome} : {})};
+    if(!est.config.inicio) est.config.inicio = inicio; // o gasto diário padrão só conta a partir daqui
+    localStorage.setItem(CHAVE_ESTADO, JSON.stringify(est));
+    localStorage.setItem(CHAVE_INICIADO, '1');
+  }
+  async function guardarDeVez(){ if(navigator.storage && navigator.storage.persist) await navigator.storage.persist().catch(() => false); }
+  document.getElementById('btnComecar').addEventListener('click', async () => {
+    try{ marcarInicio(); await guardarDeVez(); }
+    catch(e){ return erro('Não foi possível salvar neste aparelho. Verifique se o modo privado está desligado e tente de novo.'); }
+    location.reload();
+  });
   lbl.addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); inp.click(); } });
   document.getElementById('btnCodInicial').addEventListener('click', () => {
     const cod = document.getElementById('codInicial');
@@ -895,11 +1013,12 @@ function boasVindas(){
   });
   async function importar(o){
     const plan = planilhaDoArquivo(o);
-    if(!plan) return erro('Esse arquivo não tem os dados da planilha. Escolha o meus-dados-financas.json ou um backup completo do painel.');
+    const ehBackup = !!o && Array.isArray(o.metas) && Array.isArray(o.habitos);
+    if(!plan && !ehBackup) return erro('Esse arquivo não tem dados do painel. Use o meus-dados-financas.json, o código de importação ou um backup.');
     try{
-      localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(plan)));
-      if(o.planilha && Array.isArray(o.metas)){ const {planilha, ...resto} = o; localStorage.setItem('painel_metas_habitos_v1', JSON.stringify(resto)); }
-      if(navigator.storage && navigator.storage.persist) await navigator.storage.persist().catch(() => false);
+      if(plan) localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(plan)));
+      if(ehBackup){ const {planilha, ...resto} = o; marcarInicio(resto); } else marcarInicio();
+      await guardarDeVez();
     }catch(e){ return erro('Não foi possível salvar neste aparelho. Verifique se o modo privado está desligado e tente de novo.'); }
     location.reload();
   }
@@ -919,7 +1038,10 @@ const compacto = c => (c < 0 ? '-' : '') + 'R$ ' + fmtCompacto.format(Math.abs(c
 const cent = v => (v == null ? 0 : Math.round(v * 100));
 const MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 const MES_AB = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
-const ANOS = Object.keys(DATA.anos);
+const ANOS_PLANILHA = Object.keys(DATA.anos);           // anos que vieram da planilha (pode ser nenhum)
+const TEM_PLANILHA = ANOS_PLANILHA.length > 0;
+const ehPlanilha = ano => ANOS_PLANILHA.includes(ano);
+const ANOS = [];  // anos exibidos (atualizado em recalcular): planilha + ano atual + anos com lançamentos seus
 function esc(s){ return String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
 function composicao(f){
   if(!f) return '';
@@ -974,18 +1096,40 @@ const pad2 = n => String(n).padStart(2, '0');
 const chaveDia = (ano, mes, dia) => `${ano}-${pad2(mes + 1)}-${pad2(dia)}`;
 let IDX_LANC = {}; // lançamentos do usuário indexados por dia
 
+/** Dias de um mês: a planilha usa sempre 31; nos demais anos, o calendário real */
+const diasNoMes = (ano, mes) => ehPlanilha(ano) ? 31 : new Date(+ano, mes + 1, 0).getDate();
+const MES_VAZIO = {mes:'', diario:null, lanc:{}};
+/** Valor de uma entrada/saída da planilha, já com a edição feita no app (se houver) */
+function valorPlanilha(l, tipo, k, comEdicoes){
+  if(l[tipo] == null) return 0;
+  const aj = comEdicoes ? estado.financas.ajustes[`${k}|${tipo}`] : null;
+  return aj ? (aj.removido ? 0 : aj.valor) : cent(l[tipo]);
+}
+/**
+ * Gasto diário de um dia sem alteração: o da planilha (anos dela) ou o padrão do perfil,
+ * que só conta a partir do dia em que a pessoa começou a usar o app (config.inicio).
+ */
+function diarioPadraoDoDia(ano, mes, dia, comEdicoes = true){
+  if(ehPlanilha(ano)) return cent(DATA.anos[ano][mes].diario);
+  if(!comEdicoes) return 0;
+  const inicio = estado.config.inicio || '';
+  return chaveDia(ano, mes, dia) >= inicio ? estado.config.diarioPadrao : 0;
+}
 /**
  * Calcula um ano com as fórmulas da planilha.
- * comEdicoes = true soma os lançamentos do usuário e aplica o gasto diário alterado por dia.
+ * comEdicoes = true aplica os lançamentos do usuário, os valores da planilha editados e o gasto diário alterado.
+ * Anos da planilha começam do zero em janeiro (como no .xlsx); os outros continuam do saldo do ano anterior.
  */
-function calcularAno(ano, comEdicoes){
-  let saldo = 0; // janeiro começa do zero
-  return DATA.anos[ano].map((m, mi) => {
+function calcularAno(ano, comEdicoes, saldoInicial = 0){
+  let saldo = saldoInicial;
+  const plan = ehPlanilha(ano) ? DATA.anos[ano] : null;
+  return MESES.map((nome, mi) => {
+    const m = plan ? plan[mi] : MES_VAZIO, nd = diasNoMes(ano, mi);
     const dias = []; let E = 0, S = 0, D = 0, alterados = 0, nLanc = 0;
-    const dPlan = cent(m.diario);
-    for(let dia = 1; dia <= 31; dia++){
+    const dPlan = plan ? cent(m.diario) : diarioPadraoDoDia(ano, mi, nd, comEdicoes);
+    for(let dia = 1; dia <= nd; dia++){
       const l = m.lanc[dia] || {}, k = chaveDia(ano, mi, dia);
-      let e = cent(l.e), s = cent(l.s), d = dPlan, diarioAlterado = false;
+      let e = valorPlanilha(l, 'e', k, comEdicoes), s = valorPlanilha(l, 's', k, comEdicoes), d = plan ? dPlan : diarioPadraoDoDia(ano, mi, dia, comEdicoes), diarioAlterado = false;
       const extras = comEdicoes ? (IDX_LANC[k] || []) : [];
       extras.forEach(x => { if(x.tipo === 'e') e += x.valor; else s += x.valor; });
       nLanc += extras.length;
@@ -995,21 +1139,31 @@ function calcularAno(ano, comEdicoes){
       dias.push({dia, l, e, s, d, saldo, diarioAlterado});
     }
     const saidaTotal = S + D;
-    return {mes: m.mes, diario: dPlan, dias, E, S, D, saidaTotal, performance: E - saidaTotal, saldo31: saldo, alterados, nLanc};
+    return {mes: plan ? m.mes : nome.toUpperCase(), diario: dPlan, nDias: nd, dias, E, S, D, saidaTotal, performance: E - saidaTotal, saldo31: saldo, alterados, nLanc};
   });
 }
 const BASE = {};  // planilha pura (usada na conferência)
 const CALC = {};  // planilha + lançamentos e ajustes do usuário (usada na tela)
-ANOS.forEach(a => { BASE[a] = calcularAno(a, false); });
+ANOS_PLANILHA.forEach(a => { BASE[a] = calcularAno(a, false); });
 function recalcular(){
+  const anos = new Set([...ANOS_PLANILHA, String(new Date().getFullYear())]);
+  estado.financas.lancamentos.forEach(x => anos.add(x.ano));
+  Object.keys(estado.financas.diario).forEach(k => anos.add(k.slice(0, 4)));
+  estado.economia.lancamentos.forEach(x => anos.add(x.ano));
+  ANOS.splice(0, ANOS.length, ...[...anos].sort());
   IDX_LANC = {};
   estado.financas.lancamentos.forEach(x => { (IDX_LANC[chaveDia(x.ano, x.mes, x.dia)] ||= []).push(x); });
-  ANOS.forEach(a => { CALC[a] = calcularAno(a, true); });
+  Object.keys(CALC).forEach(a => { delete CALC[a]; });
+  ANOS.forEach(a => {
+    const ant = CALC[String(+a - 1)];
+    CALC[a] = calcularAno(a, true, (!ehPlanilha(a) && ant) ? ant[11].saldo31 : 0);
+  });
 }
 /** Confere o cálculo com os valores da planilha (resultado no console) */
 function verificarPlanilha(){
+  if(!TEM_PLANILHA) return {total:0, divergencias:[]};
   const div = []; let total = 0;
-  ANOS.forEach(a => BASE[a].forEach((m, i) => {
+  ANOS_PLANILHA.forEach(a => BASE[a].forEach((m, i) => {
     total++;
     const esp = DATA.conferencia[a][i].map(cent);
     [m.E, m.S, m.D, m.saidaTotal, m.performance, m.saldo31].forEach((v, k) => { if(v !== esp[k]) div.push(`${m.mes}/${a} campo ${k}: ${v} × ${esp[k]}`); });
@@ -1018,14 +1172,20 @@ function verificarPlanilha(){
   else console.info(`verificarPlanilha: ${total}/${total} meses conferem com a planilha`);
   return {total, divergencias: div};
 }
-/** Lançamentos (da planilha e do usuário) de um mês, em ordem de dia */
+/** Lançamentos (da planilha, com edições, e do usuário) de um mês, em ordem de dia */
 function lancamentos(ano, mes){
-  const out = [];
-  for(let dia = 1; dia <= 31; dia++){
-    const l = DATA.anos[ano][mes].lanc[dia] || {};
-    if(l.e != null) out.push({tipo:'e', dia, valor:cent(l.e), nota:l.ne || 'Entrada', comp:composicao(l.fe)});
-    if(l.s != null) out.push({tipo:'s', dia, valor:cent(l.s), nota:l.ns || 'Saída', comp:composicao(l.fs)});
-    (IDX_LANC[chaveDia(ano, mes, dia)] || []).forEach(x =>
+  const out = [], plan = ehPlanilha(ano) ? DATA.anos[ano][mes] : MES_VAZIO;
+  for(let dia = 1; dia <= diasNoMes(ano, mes); dia++){
+    const l = plan.lanc[dia] || {}, k = chaveDia(ano, mes, dia);
+    ['e', 's'].forEach(t => {
+      if(l[t] == null) return;
+      const chave = `${k}|${t}`, aj = estado.financas.ajustes[chave];
+      out.push({tipo:t, dia, chave, original:cent(l[t]),
+        valor: aj && !aj.removido ? aj.valor : cent(l[t]),
+        nota: (aj && aj.descricao) || l['n' + t] || (t === 'e' ? 'Entrada' : 'Saída'),
+        comp: aj ? '' : composicao(l['f' + t]), editado: !!aj && !aj.removido, removido: !!(aj && aj.removido)});
+    });
+    (IDX_LANC[k] || []).forEach(x =>
       out.push({tipo:x.tipo, dia, valor:x.valor, nota:x.descricao || (x.tipo === 'e' ? 'Entrada' : 'Saída'), comp:'', id:x.id}));
   }
   return out;
@@ -1041,14 +1201,15 @@ function posHoje(){
 /* ============================================================
    Estado (metas e hábitos) — localStorage
    ============================================================ */
-const CHAVE = 'painel_metas_habitos_v1';
+const CHAVE = CHAVE_ESTADO;
 const CATEGORIAS = [
   {id:'vida', nome:'Vida pessoal'}, {id:'carreira', nome:'Carreira'}, {id:'projetos', nome:'Projetos'},
   {id:'estudos', nome:'Estudos'}, {id:'saude', nome:'Saúde'}, {id:'relac', nome:'Relacionamentos'},
   {id:'financas', nome:'Finanças'}, {id:'outros', nome:'Outros'}
 ];
 const catNome = id => (CATEGORIAS.find(c => c.id === id) || CATEGORIAS[CATEGORIAS.length-1]).nome;
-const estadoVazio = () => ({versao:3, metas:[], habitos:[], historico:{}, financas:{lancamentos:[], diario:{}}});
+const estadoVazio = () => ({versao:3, metas:[], habitos:[], historico:{}, financas:{lancamentos:[], diario:{}, ajustes:{}},
+  economia:{lancamentos:[], ajustes:{}}, config:{nome:'', diarioPadrao:0, inicio:''}});
 const novoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 let storageOk = true;
 let estado = carregar();
@@ -1112,25 +1273,49 @@ function validarBackup(o){
     const f = v.filter(x => ids.has(x));
     if(f.length) historico[k] = [...new Set(f)];
   }
-  // Finanças do usuário (versão 3): lançamentos extras e gasto diário alterado por dia
-  const financas = {lancamentos:[], diario:{}};
+  // Finanças do usuário: lançamentos extras, valores da planilha editados e gasto diário alterado por dia
+  const anoOk = a => /^\d{4}$/.test(String(a)) && +a >= 2000 && +a <= 2100;
+  const centOk = (v, min = 0) => Number.isInteger(v) && v >= min && v <= 100000000000;
+  const financas = {lancamentos:[], diario:{}, ajustes:{}};
   if(o.financas != null){
     const fo = o.financas;
     if(typeof fo !== 'object' || !Array.isArray(fo.lancamentos) || !fo.diario || typeof fo.diario !== 'object' || Array.isArray(fo.diario))
       return falha('o campo "financas" está em formato inválido.');
     for(const x of fo.lancamentos){
-      const ok = x && ANOS.includes(String(x.ano)) && Number.isInteger(x.mes) && x.mes >= 0 && x.mes <= 11 && Number.isInteger(x.dia) && x.dia >= 1 && x.dia <= 31
-        && (x.tipo === 'e' || x.tipo === 's') && Number.isInteger(x.valor) && x.valor > 0 && x.valor <= 100000000000;
+      const ok = x && anoOk(x.ano) && Number.isInteger(x.mes) && x.mes >= 0 && x.mes <= 11 && Number.isInteger(x.dia) && x.dia >= 1 && x.dia <= 31
+        && (x.tipo === 'e' || x.tipo === 's') && centOk(x.valor, 1);
       if(!ok) return falha('há um lançamento financeiro inválido.');
       financas.lancamentos.push({id: typeof x.id === 'string' && x.id ? x.id : novoId(), ano:String(x.ano), mes:x.mes, dia:x.dia, tipo:x.tipo, valor:x.valor,
         descricao: typeof x.descricao === 'string' ? x.descricao.trim().slice(0, 80) : ''});
     }
     for(const [k, v] of Object.entries(fo.diario)){
-      if(!reData.test(k) || !ANOS.includes(k.slice(0, 4)) || !Number.isInteger(v) || v < 0 || v > 100000000000) return falha(`o gasto diário de ${k} é inválido.`);
+      if(!reData.test(k) || !anoOk(k.slice(0, 4)) || !centOk(v)) return falha(`o gasto diário de ${k} é inválido.`);
       financas.diario[k] = v;
     }
+    for(const [k, v] of Object.entries(fo.ajustes || {})){
+      if(!/^\d{4}-\d{2}-\d{2}\|[es]$/.test(k) || !v || typeof v !== 'object' || (!v.removido && !centOk(v.valor))) return falha(`a edição do lançamento ${k} é inválida.`);
+      financas.ajustes[k] = v.removido ? {removido:true} : {valor:v.valor, descricao: typeof v.descricao === 'string' ? v.descricao.trim().slice(0, 80) : ''};
+    }
   }
-  return {ok:true, dados:{versao:3, metas, habitos, historico, financas}};
+  // Economias adicionadas e meses de economia editados
+  const economia = {lancamentos:[], ajustes:{}};
+  if(o.economia != null){
+    const eo = o.economia;
+    if(typeof eo !== 'object' || !Array.isArray(eo.lancamentos) || !eo.ajustes || typeof eo.ajustes !== 'object') return falha('o campo "economia" está em formato inválido.');
+    for(const x of eo.lancamentos){
+      if(!x || !anoOk(x.ano) || !Number.isInteger(x.mes) || x.mes < 0 || x.mes > 11 || !centOk(x.valor, 1)) return falha('há uma economia inválida.');
+      economia.lancamentos.push({id: typeof x.id === 'string' && x.id ? x.id : novoId(), ano:String(x.ano), mes:x.mes, valor:x.valor,
+        descricao: typeof x.descricao === 'string' ? x.descricao.trim().slice(0, 80) : ''});
+    }
+    for(const [k, v] of Object.entries(eo.ajustes)){
+      if(!/^\d{4}-\d{2}$/.test(k) || !v || typeof v !== 'object' || (v.entradas != null && !centOk(v.entradas)) || (v.economia != null && !centOk(v.economia))) return falha(`a economia de ${k} é inválida.`);
+      economia.ajustes[k] = {entradas: v.entradas ?? null, economia: v.economia ?? null};
+    }
+  }
+  const co = o.config && typeof o.config === 'object' ? o.config : {};
+  const config = {nome: typeof co.nome === 'string' ? co.nome.trim().slice(0, 40) : '', diarioPadrao: centOk(co.diarioPadrao) ? co.diarioPadrao : 0,
+    inicio: typeof co.inicio === 'string' && reData.test(co.inicio) ? co.inicio : ''};
+  return {ok:true, dados:{versao:3, metas, habitos, historico, financas, economia, config}};
 }
 
 /* ============================================================
@@ -1143,10 +1328,19 @@ function confirmar(titulo, texto, rotuloSim = 'Confirmar', perigo = false){
   $('#dlgTitulo').textContent = titulo; $('#dlgTexto').textContent = texto;
   const sim = $('#dlgSim'); sim.textContent = rotuloSim; sim.className = perigo ? 'btn perigo' : 'btn prim';
   if(typeof dlg.showModal !== 'function') return Promise.resolve(window.confirm(titulo + '\n\n' + texto));
+  // Responde no toque do botão (o evento "close" do diálogo pode atrasar em alguns navegadores)
+  const nao = $('#dlgNao');
   return new Promise(res => {
+    let respondeu = false;
+    const fim = v => {
+      if(respondeu) return; respondeu = true;
+      sim.removeEventListener('click', aoSim); nao.removeEventListener('click', aoNao); dlg.removeEventListener('close', aoFechar);
+      res(v);
+    };
+    const aoSim = () => fim(true), aoNao = () => fim(false), aoFechar = () => fim(dlg.returnValue === 'sim');
+    sim.addEventListener('click', aoSim); nao.addEventListener('click', aoNao); dlg.addEventListener('close', aoFechar);
     dlg.returnValue = '';
-    dlg.addEventListener('close', () => res(dlg.returnValue === 'sim'), {once:true});
-    dlg.showModal(); $('#dlgNao').focus();
+    dlg.showModal(); nao.focus();
   });
 }
 const tip = $('#tip');
@@ -1190,10 +1384,10 @@ document.addEventListener('keydown', e => {
 /* ============================================================
    Navegação (hash)
    ============================================================ */
-const VIEWS = ['inicio','financas','economia','metas','habitos','backup'];
-const ALIAS = {resumo:'inicio', '2026':'financas', '2027':'financas'};
+const VIEWS = ['inicio','financas','economia','metas','habitos','ajustes'];
+const ALIAS = {resumo:'inicio', '2026':'financas', '2027':'financas', backup:'ajustes'};
 const P = posHoje();
-const ui = {ano:P.ano, mes:P.mes, metaStatus:'andamento', metaCat:'todas', primeira:true, abrirNovaMeta:false};
+const ui = {ano:P.ano, mes:P.mes, ecoAno:null, metaStatus:'andamento', metaCat:'todas', primeira:true, abrirNovaMeta:false};
 let viewAtual = null;
 
 function irPara(){
@@ -1212,7 +1406,7 @@ function irPara(){
   ui.primeira = false;
 }
 function renderView(v){
-  ({inicio:renderInicio, financas:renderFinancas, economia:renderEconomia, metas:renderMetas, habitos:renderHabitos, backup:renderBackup})[v]();
+  ({inicio:renderInicio, financas:renderFinancas, economia:renderEconomia, metas:renderMetas, habitos:renderHabitos, ajustes:renderAjustes})[v]();
 }
 window.addEventListener('hashchange', irPara);
 let resizeT, larguraAnt = innerWidth;
@@ -1286,7 +1480,7 @@ function graficoLinha(el, valores, opts){
   if(!opts.mini){
     for(let v = sc.min; v <= sc.max + 1; v += sc.passo)
       eixos += `<line class="${v === 0 ? 'zero' : 'grade'}" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="eixo" x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${compacto(v)}</text>`;
-    [1, 8, 15, 22, 31].forEach(d => { eixos += `<text class="eixo" x="${x(d - 1)}" y="${H - 6}" text-anchor="middle">${d}</text>`; });
+    [1, 8, 15, 22, valores.length].forEach(d => { eixos += `<text class="eixo" x="${x(d - 1)}" y="${H - 6}" text-anchor="middle">${d}</text>`; });
   }else if(sc.min < 0){
     eixos = `<line class="zero" x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}"/>`;
   }
@@ -1325,7 +1519,7 @@ function graficoLinha(el, valores, opts){
    ============================================================ */
 function renderInicio(){
   const h = hoje(), hr = new Date().getHours();
-  $('#saudacao').textContent = hr < 12 ? 'Bom dia' : hr < 18 ? 'Boa tarde' : 'Boa noite';
+  $('#saudacao').textContent = (hr < 12 ? 'Bom dia' : hr < 18 ? 'Boa tarde' : 'Boa noite') + (estado.config.nome ? `, ${estado.config.nome}` : '');
   $('#saudacaoSub').textContent = primeiraMaiuscula(h.toLocaleDateString('pt-BR', {weekday:'long', day:'numeric', month:'long', year:'numeric'})) + '. Seu resumo de hoje.';
 
   // Finanças
@@ -1339,9 +1533,9 @@ function renderInicio(){
     <div><span>Resultado</span><strong class="${m.performance >= 0 ? 'pos' : 'neg'}">${brl(m.performance)}</strong></div>`;
   const prox = [];
   for(let mi = p.mes; mi < 12 && prox.length < 4; mi++)
-    lancamentos(p.ano, mi).forEach(l => { if(prox.length < 4 && (mi > p.mes || l.dia > p.dia)) prox.push({...l, mi}); });
+    lancamentos(p.ano, mi).forEach(l => { if(prox.length < 4 && !l.removido && (mi > p.mes || l.dia > p.dia)) prox.push({...l, mi}); });
   $('#hfProx').innerHTML = prox.length ? prox.map(l => itemLanc(l, `${l.dia} de ${MESES[l.mi].toLowerCase()}`)).join('')
-    : `<li><span class="muted">Nenhum lançamento previsto até o fim de ${p.ano}.</span></li>`;
+    : `<li><span class="muted">Nenhum lançamento previsto até o fim de ${p.ano}. Use os botões ao lado para lançar.</span></li>`;
 
   // Metas
   const ativas = estado.metas.filter(x => !metaFeita(x)), feitas = estado.metas.length - ativas.length;
@@ -1366,8 +1560,8 @@ function renderInicio(){
   }
 
   // Economia
-  const eco = dadosEconomia();
-  $('#heCorpo').innerHTML = `<div class="resumo-num num"><div><strong>${brl0(eco.totE)}</strong><span>guardados em ${DATA.economia.ano}</span></div>
+  const eco = dadosEconomia(anoEcoPadrao());
+  $('#heCorpo').innerHTML = `<div class="resumo-num num"><div><strong>${brl0(eco.totE)}</strong><span>guardados em ${eco.ano}</span></div>
     <div><strong>${eco.totD ? fmtPct.format(eco.totE / eco.totD) : '—'}</strong><span>das entradas</span></div></div>
     <div class="grafico" id="heBarras"></div>`;
   graficoBarras($('#heBarras'), [eco.linhas.map(l => l.e)], ['#34D399'], MES_AB,
@@ -1375,11 +1569,12 @@ function renderInicio(){
      tip:i => tipEco(eco.linhas[i]), onSel:() => { location.hash = 'economia'; }});
 }
 function itemLanc(l, quando){
-  const meu = l.id ? `<span class="tag voce">Adicionado por você</span>` : '';
-  const editar = l.id ? `<button type="button" class="icon-btn" data-editar-lanc="${esc(l.id)}" aria-label="Editar lançamento: ${esc(l.nota)}">${ico('lapis')}</button>` : '';
-  return `<li${l.id ? ' class="meu"' : ''}><span class="lanc-ico ${l.tipo}">${ico(l.tipo === 'e' ? 'entrada' : 'saida')}</span>
-    <span class="lanc-txt"><strong>${esc(l.nota)}</strong><span>${esc(quando)}${l.comp ? ' · ' + esc(l.comp) : ''}${meu ? ' · ' : ''}${meu}</span></span>
-    <span class="lanc-val ${l.tipo}"><span class="sr-only">${l.tipo === 'e' ? 'entrada de' : 'saída de'} </span>${l.tipo === 'e' ? '+' : '−'} ${brl(l.valor)}</span>${editar}</li>`;
+  const tag = l.id ? '<span class="tag voce">Adicionado por você</span>' : l.removido ? '<span class="tag atraso mini">Removido</span>' : l.editado ? '<span class="tag alerta mini">Editado</span>' : '';
+  const editar = l.id ? `<button type="button" class="icon-btn" data-editar-lanc="${esc(l.id)}" aria-label="Editar lançamento: ${esc(l.nota)}">${ico('lapis')}</button>`
+    : l.chave ? `<button type="button" class="icon-btn" data-editar-plan="${esc(l.chave)}" aria-label="Editar lançamento: ${esc(l.nota)}">${ico('lapis')}</button>` : '';
+  return `<li class="${l.id ? 'meu' : ''}${l.removido ? ' removido' : ''}"><span class="lanc-ico ${l.tipo}">${ico(l.tipo === 'e' ? 'entrada' : 'saida')}</span>
+    <span class="lanc-txt"><strong>${esc(l.nota)}</strong><span>${esc(quando)}${l.comp ? ' · ' + esc(l.comp) : ''}${tag ? ' · ' + tag : ''}</span></span>
+    <span class="lanc-val ${l.tipo}"><span class="sr-only">${l.tipo === 'e' ? 'entrada de' : 'saída de'} </span>${l.tipo === 'e' ? '+' : '−'} ${brl(l.removido ? l.original : l.valor)}</span>${editar}</li>`;
 }
 document.addEventListener('click', e => { if(e.target.closest('a[data-nova]')) ui.abrirNovaMeta = true; });
 
@@ -1394,8 +1589,11 @@ function renderFinancas(){
   const ano = ui.ano, meses = CALC[ano];
   $('#finAnos').innerHTML = ANOS.map(a => `<button type="button" data-ano="${a}" aria-pressed="${a === ano}">${a}</button>`).join('');
   const nL = meses.reduce((s, m) => s + m.nLanc, 0), nD = meses.reduce((s, m) => s + m.alterados, 0);
-  const extras = [nL ? `${nL} ${nL === 1 ? 'lançamento seu' : 'lançamentos seus'}` : '', nD ? `${nD} ${nD === 1 ? 'dia' : 'dias'} com diário alterado` : ''].filter(Boolean).join(' e ');
-  $('#finAviso').textContent = [ano === ANOS[1] ? `Em ${ano} o saldo recomeça do zero em janeiro, como na planilha.` : '', extras ? `Inclui ${extras}.` : ''].filter(Boolean).join(' ');
+  const nE = Object.keys(estado.financas.ajustes).filter(k => k.startsWith(ano)).length;
+  const extras = [nL ? `${nL} ${nL === 1 ? 'lançamento seu' : 'lançamentos seus'}` : '', nE ? `${nE} ${nE === 1 ? 'valor da planilha editado' : 'valores da planilha editados'}` : '',
+    nD ? `${nD} ${nD === 1 ? 'dia' : 'dias'} com diário alterado` : ''].filter(Boolean).join(', ');
+  const recomeca = ehPlanilha(ano) && ANOS_PLANILHA.indexOf(ano) > 0;
+  $('#finAviso').textContent = [recomeca ? `Em ${ano} o saldo recomeça do zero em janeiro, como na planilha.` : '', extras ? `Inclui ${extras}.` : ''].filter(Boolean).join(' ');
   const t = meses.reduce((s, m) => ({E:s.E + m.E, ST:s.ST + m.saidaTotal, P:s.P + m.performance}), {E:0, ST:0, P:0});
   const fim = meses[11].saldo31;
   $('#finKpis').innerHTML = kpi('Entradas no ano', brl(t.E), '', 'var(--c-ent)') + kpi('Saída total no ano', brl(t.ST), 'saídas + diário', 'var(--c-sai)') +
@@ -1449,7 +1647,9 @@ function lerValor(str){
   if(!/^\d+(\.\d{1,2})?$/.test(s)) return NaN;
   return Math.round(Number(s) * 100);
 }
-const opcoesDia = sel => [...Array(31).keys()].map(k => `<option value="${k + 1}"${k + 1 === sel ? ' selected' : ''}>${k + 1}</option>`).join('');
+const opcoesDia = (sel, n = 31) => [...Array(n).keys()].map(k => `<option value="${k + 1}"${k + 1 === sel ? ' selected' : ''}>${k + 1}</option>`).join('');
+/** Anos oferecidos nos formulários: os que já existem + o ano passado, o atual e o próximo */
+function anosSelecionaveis(){ const a = +new Date().getFullYear(); return [...new Set([...ANOS, String(a - 1), String(a), String(a + 1)])].sort(); }
 function diaPadrao(ano, mes){ const p = posHoje(); return (p.dentro && p.ano === ano && p.mes === mes) ? p.dia : 1; }
 function aposEditarFinancas(ano, mes){
   salvar(); recalcular();
@@ -1457,31 +1657,44 @@ function aposEditarFinancas(ano, mes){
   else renderView(viewAtual);
 }
 
-/* --- Nova entrada / saída (criar e editar) --- */
+/* --- Nova entrada / saída (criar e editar) e edição de itens da planilha --- */
 const dlgLanc = $('#dlgLanc');
-let lancEditando = null, lancTipo = 'e';
+let lancEditando = null, lancPlan = null, lancTipo = 'e';
 function definirTipo(t){
   lancTipo = t;
   document.querySelectorAll('#lTipo button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tipo === t)));
-  $('#dlgLancTitulo').textContent = (lancEditando ? 'Editar ' : 'Nova ') + (t === 'e' ? 'entrada' : 'saída');
+  $('#dlgLancTitulo').textContent = (lancEditando || lancPlan ? 'Editar ' : 'Nova ') + (t === 'e' ? 'entrada' : 'saída');
   $('#lDesc').placeholder = t === 'e' ? 'Ex.: salário, entrega, venda' : 'Ex.: mercado, conta de luz, cartão';
 }
-function abrirFormLanc({tipo = 'e', ano = ui.ano, mes = ui.mes, dia = null, lanc = null} = {}){
-  lancEditando = lanc;
-  if(lanc){ ({tipo, ano, mes, dia} = lanc); }
+function atualizarDias(sel){
+  const ano = $('#lAno').value, mes = Number($('#lMes').value), n = diasNoMes(ano, mes);
+  $('#lDia').innerHTML = opcoesDia(Math.min(sel || Number($('#lDia').value) || 1, n), n);
+}
+/** lanc = lançamento criado no app; plan = lançamento que veio da planilha (valor e descrição editáveis) */
+function abrirFormLanc({tipo = 'e', ano = ui.ano, mes = ui.mes, dia = null, lanc = null, plan = null} = {}){
+  lancEditando = lanc; lancPlan = plan;
+  if(lanc) ({tipo, ano, mes, dia} = lanc);
+  if(plan) ({tipo, ano, mes, dia} = plan);
   if(dia == null) dia = diaPadrao(ano, mes);
-  $('#lAno').innerHTML = ANOS.map(a => `<option value="${a}"${a === ano ? ' selected' : ''}>${a}</option>`).join('');
+  $('#lAno').innerHTML = anosSelecionaveis().map(a => `<option value="${a}"${a === ano ? ' selected' : ''}>${a}</option>`).join('');
   $('#lMes').innerHTML = MESES.map((n, k) => `<option value="${k}"${k === mes ? ' selected' : ''}>${n}</option>`).join('');
-  $('#lDia').innerHTML = opcoesDia(dia);
-  $('#lValor').value = lanc ? fmtNum2.format(lanc.valor / 100) : '';
-  $('#lDesc').value = lanc ? lanc.descricao : '';
+  atualizarDias(dia);
+  const valor = lanc ? lanc.valor : plan ? plan.valor : null;
+  $('#lValor').value = valor != null ? fmtNum2.format(valor / 100) : '';
+  $('#lDesc').value = lanc ? lanc.descricao : plan ? plan.descricao : '';
   $('#erroValor').textContent = ''; $('#lValor').setAttribute('aria-invalid', 'false');
-  $('#lExcluir').hidden = !lanc;
-  $('#lSalvar').textContent = lanc ? 'Salvar alterações' : 'Adicionar';
+  document.querySelectorAll('#lTipo button, #lAno, #lMes, #lDia').forEach(el => { el.disabled = !!plan; });
+  $('#lInfo').hidden = !plan;
+  if(plan) $('#lInfo').textContent = `Lançamento da planilha · valor original ${brl(plan.original)}${plan.notaOriginal ? ` (${plan.notaOriginal})` : ''}.${plan.removido ? ' Está removido: salvar um valor traz ele de volta.' : ''} A data e o tipo não mudam.`;
+  $('#lExcluir').hidden = !(lanc || (plan && !plan.removido));
+  $('#lRestaurar').hidden = !(plan && plan.temAjuste);
+  $('#lSalvar').textContent = (lanc || plan) ? 'Salvar alterações' : 'Adicionar';
   definirTipo(tipo);
   dlgLanc.showModal(); $('#lValor').focus();
 }
-$('#lTipo').addEventListener('click', e => { const b = e.target.closest('button[data-tipo]'); if(b) definirTipo(b.dataset.tipo); });
+$('#lAno').addEventListener('change', () => atualizarDias());
+$('#lMes').addEventListener('change', () => atualizarDias());
+$('#lTipo').addEventListener('click', e => { const b = e.target.closest('button[data-tipo]'); if(b && !b.disabled) definirTipo(b.dataset.tipo); });
 $('#lCancelar').addEventListener('click', () => dlgLanc.close());
 $('#formLanc').addEventListener('submit', e => {
   e.preventDefault();
@@ -1490,7 +1703,16 @@ $('#formLanc').addEventListener('submit', e => {
     $('#erroValor').textContent = 'Informe um valor maior que zero, por exemplo 150,00.';
     $('#lValor').setAttribute('aria-invalid', 'true'); $('#lValor').focus(); return;
   }
-  const dados = {tipo:lancTipo, ano:$('#lAno').value, mes:Number($('#lMes').value), dia:Number($('#lDia').value), valor, descricao:$('#lDesc').value.trim().slice(0, 80)};
+  const descricao = $('#lDesc').value.trim().slice(0, 80);
+  if(lancPlan){ // valor da planilha: guarda só a diferença; igual ao original = volta ao original
+    const p = lancPlan, mesmaNota = !descricao || descricao === p.notaOriginal;
+    if(valor === p.original && mesmaNota) delete estado.financas.ajustes[p.chave];
+    else estado.financas.ajustes[p.chave] = {valor, descricao: mesmaNota ? '' : descricao};
+    dlgLanc.close(); aposEditarFinancas(p.ano, p.mes);
+    avisar(`Valor atualizado para ${brl(valor)} em ${p.dia}/${pad2(p.mes + 1)}/${p.ano}.`);
+    return;
+  }
+  const dados = {tipo:lancTipo, ano:$('#lAno').value, mes:Number($('#lMes').value), dia:Number($('#lDia').value), valor, descricao};
   const editando = !!lancEditando;
   if(editando) Object.assign(lancEditando, dados);
   else estado.financas.lancamentos.push({id:novoId(), ...dados});
@@ -1499,11 +1721,24 @@ $('#formLanc').addEventListener('submit', e => {
   avisar(`${dados.tipo === 'e' ? 'Entrada' : 'Saída'} de ${brl(valor)} ${editando ? 'atualizada' : 'adicionada'} em ${dados.dia}/${pad2(dados.mes + 1)}/${dados.ano}.`);
 });
 $('#lExcluir').addEventListener('click', async () => {
+  if(lancPlan){
+    const p = lancPlan;
+    if(await confirmar('Remover lançamento da planilha?', `${p.tipo === 'e' ? 'Entrada' : 'Saída'} de ${brl(p.valor)} em ${p.dia}/${pad2(p.mes + 1)}/${p.ano} deixa de contar nos cálculos. Ele continua na lista, riscado, e dá para restaurar depois.`, 'Remover', true)){
+      estado.financas.ajustes[p.chave] = {removido:true};
+      dlgLanc.close(); aposEditarFinancas(p.ano, p.mes); avisar('Lançamento removido. Toque no lápis para restaurar.');
+    }
+    return;
+  }
   const l = lancEditando; if(!l) return;
   if(await confirmar('Excluir lançamento?', `${l.tipo === 'e' ? 'Entrada' : 'Saída'} de ${brl(l.valor)}${l.descricao ? ` (${l.descricao})` : ''} em ${l.dia}/${pad2(l.mes + 1)}/${l.ano} será removida.`, 'Excluir', true)){
     estado.financas.lancamentos = estado.financas.lancamentos.filter(x => x.id !== l.id);
     dlgLanc.close(); aposEditarFinancas(l.ano, l.mes); avisar('Lançamento excluído.');
   }
+});
+$('#lRestaurar').addEventListener('click', () => {
+  const p = lancPlan; if(!p) return;
+  delete estado.financas.ajustes[p.chave];
+  dlgLanc.close(); aposEditarFinancas(p.ano, p.mes); avisar(`Valor original restaurado: ${brl(p.original)}.`);
 });
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-editar-lanc]'); if(!b) return;
@@ -1511,16 +1746,28 @@ document.addEventListener('click', e => {
   if(dlgDia.open) dlgDia.close();
   abrirFormLanc({lanc:l});
 });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-editar-plan]'); if(!b) return;
+  const chave = b.dataset.editarPlan, [k, tipo] = chave.split('|'), [ano, mm, dd] = k.split('-');
+  const mes = Number(mm) - 1, dia = Number(dd), l = ehPlanilha(ano) && DATA.anos[ano][mes].lanc[dia];
+  if(!l || l[tipo] == null) return;
+  const aj = estado.financas.ajustes[chave], original = cent(l[tipo]), notaOriginal = l['n' + tipo] || '';
+  if(dlgDia.open) dlgDia.close();
+  abrirFormLanc({plan:{chave, tipo, ano, mes, dia, original, notaOriginal,
+    valor: aj && !aj.removido ? aj.valor : original, descricao: (aj && aj.descricao) || notaOriginal, removido: !!(aj && aj.removido), temAjuste: !!aj}});
+});
 
 /* --- Gasto diário por dia --- */
 const dlgDiario = $('#dlgDiario');
 let diarioCtx = null;
 function abrirDiario(ano = ui.ano, mes = ui.mes, dia = null){
   if(dia == null) dia = diaPadrao(ano, mes);
-  diarioCtx = {ano, mes};
-  const m = CALC[ano][mes];
-  $('#dlgDiarioSub').textContent = `${MESES[mes]} de ${ano} · na planilha: ${m.diario ? brl(m.diario) + ' por dia' : 'sem gasto diário'}`;
-  $('#dDe').innerHTML = opcoesDia(dia); $('#dAte').innerHTML = opcoesDia(dia);
+  const m = CALC[ano][mes], nd = m.nDias, plan = ehPlanilha(ano);
+  diarioCtx = {ano, mes, nd, plan};
+  dia = Math.min(dia, nd);
+  $('#dlgDiarioSub').textContent = `${MESES[mes]} de ${ano} · ${plan ? 'na planilha' : 'padrão'}: ${m.diario ? brl(m.diario) + ' por dia' : 'sem gasto diário'}${plan ? '' : ' (mude o padrão em Ajustes)'}`;
+  $('#dRestaurar').textContent = plan ? 'Voltar ao valor da planilha' : 'Voltar ao valor padrão';
+  $('#dDe').innerHTML = opcoesDia(dia, nd); $('#dAte').innerHTML = opcoesDia(dia, nd);
   $('#dValor').value = fmtNum2.format(m.dias[dia - 1].d / 100);
   $('#erroDiario').textContent = ''; $('#dValor').setAttribute('aria-invalid', 'false');
   atualizarPrevDiario();
@@ -1531,7 +1778,8 @@ function atualizarPrevDiario(){
   const {ano, mes} = diarioCtx, m = CALC[ano][mes], {de, ate} = faixaDiario(), v = lerValor($('#dValor').value);
   document.querySelectorAll('#dFaixas button').forEach(b => {
     const f = b.dataset.faixa;
-    b.setAttribute('aria-pressed', String((f === 'dia' && de === ate) || (f === 'fim' && ate === 31 && de > 1) || (f === 'mes' && de === 1 && ate === 31)));
+    const nd = diarioCtx.nd;
+    b.setAttribute('aria-pressed', String((f === 'dia' && de === ate) || (f === 'fim' && ate === nd && de > 1) || (f === 'mes' && de === 1 && ate === nd)));
   });
   if(!Number.isFinite(v) || v < 0){ $('#dPrev').textContent = 'Informe o valor por dia (pode ser 0).'; return; }
   const n = ate - de + 1;
@@ -1545,8 +1793,8 @@ $('#dFaixas').addEventListener('click', e => {
   const b = e.target.closest('button[data-faixa]'); if(!b) return;
   const f = b.dataset.faixa;
   if(f === 'dia') $('#dAte').value = $('#dDe').value;
-  if(f === 'fim') $('#dAte').value = '31';
-  if(f === 'mes'){ $('#dDe').value = '1'; $('#dAte').value = '31'; }
+  if(f === 'fim') $('#dAte').value = String(diarioCtx.nd);
+  if(f === 'mes'){ $('#dDe').value = '1'; $('#dAte').value = String(diarioCtx.nd); }
   atualizarPrevDiario();
 });
 $('#dCancelar').addEventListener('click', () => dlgDiario.close());
@@ -1557,10 +1805,10 @@ $('#formDiario').addEventListener('submit', e => {
     $('#erroDiario').textContent = 'Informe um valor de 0 ou mais, por exemplo 25,00.';
     $('#dValor').setAttribute('aria-invalid', 'true'); $('#dValor').focus(); return;
   }
-  const {ano, mes} = diarioCtx, {de, ate} = faixaDiario(), plan = CALC[ano][mes].diario;
+  const {ano, mes} = diarioCtx, {de, ate} = faixaDiario();
   for(let d = de; d <= ate; d++){
     const k = chaveDia(ano, mes, d);
-    if(v === plan) delete estado.financas.diario[k]; else estado.financas.diario[k] = v;
+    if(v === diarioPadraoDoDia(ano, mes, d)) delete estado.financas.diario[k]; else estado.financas.diario[k] = v;
   }
   dlgDiario.close(); aposEditarFinancas(ano, mes);
   avisar(`Gasto diário de ${brl(v)} ${de === ate ? `no dia ${de}` : `nos dias ${de} a ${ate}`}.`);
@@ -1569,7 +1817,7 @@ $('#dRestaurar').addEventListener('click', () => {
   const {ano, mes} = diarioCtx, {de, ate} = faixaDiario();
   for(let d = de; d <= ate; d++) delete estado.financas.diario[chaveDia(ano, mes, d)];
   dlgDiario.close(); aposEditarFinancas(ano, mes);
-  avisar(`Valor da planilha restaurado ${de === ate ? `no dia ${de}` : `nos dias ${de} a ${ate}`}.`);
+  avisar(`Valor ${diarioCtx.plan ? 'da planilha' : 'padrão'} restaurado ${de === ate ? `no dia ${de}` : `nos dias ${de} a ${ate}`}.`);
 });
 
 /* --- Detalhe de um dia (ao tocar no gráfico de saldo) --- */
@@ -1603,21 +1851,124 @@ $('#hfSaida').addEventListener('click', () => { const p = posHoje(); abrirFormLa
 /* ============================================================
    Economia
    ============================================================ */
-function dadosEconomia(){
-  let totE = 0, totD = 0;
-  const linhas = DATA.economia.linhas.map(([mes, ent, econ], i) => { const d = cent(ent), e = cent(econ); totD += d; totE += e; return {i, mes, d, e}; });
-  return {linhas, totE, totD};
+const ANO_ECO_PLAN = DATA.economia ? String(DATA.economia.ano) : null;
+/** Anos com economia: os de Finanças + o da aba Economia da planilha + os com economias adicionadas */
+function anosEconomia(){
+  const s = new Set(ANOS);
+  if(ANO_ECO_PLAN) s.add(ANO_ECO_PLAN);
+  estado.economia.lancamentos.forEach(x => s.add(x.ano));
+  Object.keys(estado.economia.ajustes).forEach(k => s.add(k.slice(0, 4)));
+  return [...s].sort();
 }
-const tipEco = l => `<b>${MESES[l.i]}</b>` + (l.d ? `Economia: ${brl0(l.e)}<br>Entradas: ${brl0(l.d)}<br>${fmtPct.format(l.e / l.d)} guardado` : 'Sem entradas registradas');
+function anoEcoPadrao(){ const a = anosEconomia(); return a.includes(ui.ecoAno) ? ui.ecoAno : a.includes(P.ano) ? P.ano : a[a.length - 1]; }
+/**
+ * Economia de um ano, mês a mês:
+ *  entradas = valor editado › valor da aba Economia da planilha › soma das entradas de Finanças
+ *  economia = valor guardado no mês (editado › planilha › 0) + economias adicionadas
+ */
+function dadosEconomia(ano){
+  const plan = ano === ANO_ECO_PLAN ? DATA.economia.linhas : null;
+  let totE = 0, totD = 0;
+  const linhas = MESES.map((_, i) => {
+    const aj = estado.economia.ajustes[`${ano}-${pad2(i + 1)}`] || {};
+    const extras = estado.economia.lancamentos.filter(x => x.ano === ano && x.mes === i);
+    const planD = plan ? cent(plan[i][1]) : null, planE = plan ? cent(plan[i][2]) : 0;
+    const autoD = CALC[ano] ? CALC[ano][i].E : 0;
+    const d = aj.entradas != null ? aj.entradas : (planD != null ? planD : autoD);
+    const base = aj.economia != null ? aj.economia : planE;
+    const e = base + extras.reduce((s, x) => s + x.valor, 0);
+    totD += d; totE += e;
+    return {i, d, e, base, extras, planD, planE, autoD, ajustado: aj.entradas != null || aj.economia != null};
+  });
+  return {ano, linhas, totE, totD};
+}
+const tipEco = l => `<b>${MESES[l.i]}</b>` + (l.d ? `Economia: ${brl0(l.e)}<br>Entradas: ${brl0(l.d)}<br>${fmtPct.format(l.e / l.d)} guardado` : (l.e ? `Economia: ${brl0(l.e)}<br>Sem entradas registradas` : 'Nada registrado'));
 function renderEconomia(){
-  const eco = dadosEconomia();
-  $('#ecoSub').textContent = `Quanto você guardou de cada entrada em ${DATA.economia.ano}.`;
-  $('#ecoKpis').innerHTML = kpi('Total guardado', brl0(eco.totE), `em ${DATA.economia.ano}`, 'var(--c-eco)') +
+  const anos = anosEconomia(); ui.ecoAno = anoEcoPadrao();
+  const eco = dadosEconomia(ui.ecoAno);
+  $('#ecoAnos').innerHTML = anos.length > 1 ? anos.map(a => `<button type="button" data-ano="${a}" aria-pressed="${a === eco.ano}">${a}</button>`).join('') : '';
+  $('#ecoAnos').hidden = anos.length < 2;
+  $('#ecoSub').textContent = `Quanto você guardou de cada entrada em ${eco.ano}.`;
+  $('#ecoKpis').innerHTML = kpi('Total guardado', brl0(eco.totE), `em ${eco.ano}`, 'var(--c-eco)') +
     kpi('Entradas consideradas', brl0(eco.totD), '', 'var(--c-ent)') + kpi('Taxa de economia', eco.totD ? fmtPct.format(eco.totE / eco.totD) : '—', 'economia ÷ entradas');
   graficoBarras($('#ecoBarras'), [eco.linhas.map(l => l.d), eco.linhas.map(l => l.e)], ['#60A5FA', '#34D399'], MES_AB,
-    {altura:240, titulo:'Entradas e economia por mês', aria:i => `${MESES[i]}: ${eco.linhas[i].d ? brl0(eco.linhas[i].e) + ' guardados de ' + brl0(eco.linhas[i].d) : 'sem entradas'}`, tip:i => tipEco(eco.linhas[i])});
-  $('#ecoLista').innerHTML = eco.linhas.map(l => `<li class="${l.d ? '' : 'sem'}"><span>${MESES[l.i]}</span>${l.d ? `<strong>${brl0(l.e)}</strong> · ${fmtPct.format(l.e / l.d)}` : 'Sem entradas'}</li>`).join('');
+    {altura:240, titulo:'Entradas e economia por mês', aria:i => `${MESES[i]}: ${brl0(eco.linhas[i].e)} guardados de ${brl0(eco.linhas[i].d)}. Editar mês`, tip:i => tipEco(eco.linhas[i]),
+     onSel:i => abrirEcoMes(eco.ano, i)});
+  $('#ecoLista').innerHTML = eco.linhas.map(l => {
+    const vazio = !l.d && !l.e;
+    const info = l.d ? `<strong>${brl0(l.e)}</strong> · ${fmtPct.format(l.e / l.d)}` : l.e ? `<strong>${brl0(l.e)}</strong> · sem entradas` : 'Nada registrado';
+    const marcas = [l.extras.length ? `+${l.extras.length} ${l.extras.length === 1 ? 'adicionada' : 'adicionadas'}` : '', l.ajustado ? 'editado' : ''].filter(Boolean).join(' · ');
+    return `<li><button type="button" class="eco-item${vazio ? ' sem' : ''}" data-mes="${l.i}"><span>${MESES[l.i]}${marcas ? ' · ' + marcas : ''}</span>${info}</button></li>`;
+  }).join('');
 }
+$('#ecoAnos').addEventListener('click', e => { const b = e.target.closest('button[data-ano]'); if(b){ ui.ecoAno = b.dataset.ano; renderEconomia(); } });
+$('#ecoLista').addEventListener('click', e => { const b = e.target.closest('button[data-mes]'); if(b) abrirEcoMes(ui.ecoAno, Number(b.dataset.mes)); });
+function aposEditarEconomia(ano){ salvar(); recalcular(); ui.ecoAno = ano; renderView(viewAtual); }
+
+/* --- Adicionar economia --- */
+const dlgEco = $('#dlgEco');
+function abrirFormEco(ano = anoEcoPadrao(), mes = (ano === P.ano ? P.mes : 0)){
+  $('#eAno').innerHTML = [...new Set([...anosSelecionaveis(), ...anosEconomia()])].sort().map(a => `<option value="${a}"${a === ano ? ' selected' : ''}>${a}</option>`).join('');
+  $('#eMes').innerHTML = MESES.map((n, k) => `<option value="${k}"${k === mes ? ' selected' : ''}>${n}</option>`).join('');
+  $('#eValor').value = ''; $('#eDesc').value = ''; $('#erroEco').textContent = ''; $('#eValor').setAttribute('aria-invalid', 'false');
+  dlgEco.showModal(); $('#eValor').focus();
+}
+$('#btnNovaEco').addEventListener('click', () => abrirFormEco());
+$('#eCancelar').addEventListener('click', () => dlgEco.close());
+$('#formEco').addEventListener('submit', e => {
+  e.preventDefault();
+  const valor = lerValor($('#eValor').value);
+  if(!Number.isFinite(valor) || valor <= 0){ $('#erroEco').textContent = 'Informe um valor maior que zero, por exemplo 200,00.'; $('#eValor').setAttribute('aria-invalid', 'true'); $('#eValor').focus(); return; }
+  const x = {id:novoId(), ano:$('#eAno').value, mes:Number($('#eMes').value), valor, descricao:$('#eDesc').value.trim().slice(0, 80)};
+  estado.economia.lancamentos.push(x);
+  dlgEco.close(); aposEditarEconomia(x.ano);
+  avisar(`Economia de ${brl(valor)} adicionada em ${MESES[x.mes].toLowerCase()} de ${x.ano}.`);
+});
+
+/* --- Editar um mês da economia --- */
+const dlgEcoMes = $('#dlgEcoMes');
+let ecoMesCtx = null;
+function abrirEcoMes(ano, mes){
+  const l = dadosEconomia(ano).linhas[mes];
+  ecoMesCtx = {ano, mes, l};
+  $('#dlgEcoMesTitulo').textContent = `Economia de ${MESES[mes].toLowerCase()} de ${ano}`;
+  $('#emEntradas').value = fmtNum2.format(l.d / 100);
+  $('#emBase').value = fmtNum2.format(l.base / 100);
+  $('#ajudaEmEntradas').textContent = l.planD != null ? `Na planilha: ${brl(l.planD)}.` : `Automático: soma das entradas de Finanças (${brl(l.autoD)}).`;
+  $('#ajudaEmBase').textContent = (l.planD != null ? `Na planilha: ${brl(l.planE)}. ` : '') + 'As economias adicionadas abaixo somam a este valor.';
+  $('#erroEcoMes').textContent = '';
+  $('#emRestaurar').hidden = !l.ajustado;
+  $('#emLista').innerHTML = l.extras.length ? l.extras.map(x => `<li><span class="lanc-ico" style="background:var(--pos-soft);color:var(--pos)">${ico('mais')}</span>
+      <span class="lanc-txt"><strong>${esc(x.descricao || 'Economia')}</strong></span><span class="lanc-val pos">${brl(x.valor)}</span>
+      <button type="button" class="icon-btn" data-rm-eco="${esc(x.id)}" aria-label="Excluir economia: ${esc(x.descricao || 'Economia')}">${ico('lixo')}</button></li>`).join('')
+    : '<li><span class="muted">Nenhuma economia adicionada neste mês.</span></li>';
+  dlgEcoMes.showModal(); $('#emBase').focus();
+}
+$('#emCancelar').addEventListener('click', () => dlgEcoMes.close());
+$('#formEcoMes').addEventListener('submit', e => {
+  e.preventDefault();
+  const d = lerValor($('#emEntradas').value), b = lerValor($('#emBase').value);
+  if(!Number.isFinite(d) || d < 0 || !Number.isFinite(b) || b < 0){ $('#erroEcoMes').textContent = 'Use valores de 0 ou mais, por exemplo 1.500,00.'; return; }
+  const {ano, mes, l} = ecoMesCtx, k = `${ano}-${pad2(mes + 1)}`;
+  const padraoD = l.planD != null ? l.planD : l.autoD;
+  const aj = {entradas: d === padraoD ? null : d, economia: b === l.planE ? null : b};
+  if(aj.entradas == null && aj.economia == null) delete estado.economia.ajustes[k]; else estado.economia.ajustes[k] = aj;
+  dlgEcoMes.close(); aposEditarEconomia(ano); avisar(`Economia de ${MESES[mes].toLowerCase()} atualizada.`);
+});
+$('#emRestaurar').addEventListener('click', () => {
+  const {ano, mes} = ecoMesCtx;
+  delete estado.economia.ajustes[`${ano}-${pad2(mes + 1)}`];
+  dlgEcoMes.close(); aposEditarEconomia(ano); avisar('Valores originais restaurados.');
+});
+$('#emLista').addEventListener('click', async e => {
+  const b = e.target.closest('[data-rm-eco]'); if(!b) return;
+  const x = estado.economia.lancamentos.find(y => y.id === b.dataset.rmEco); if(!x) return;
+  if(await confirmar('Excluir economia?', `${brl(x.valor)}${x.descricao ? ` (${x.descricao})` : ''} em ${MESES[x.mes].toLowerCase()} de ${x.ano} será removida.`, 'Excluir', true)){
+    estado.economia.lancamentos = estado.economia.lancamentos.filter(y => y.id !== x.id);
+    salvar(); recalcular(); abrirEcoMesDeNovo(x.ano, x.mes); renderView(viewAtual); avisar('Economia excluída.');
+  }
+});
+function abrirEcoMesDeNovo(ano, mes){ dlgEcoMes.close(); abrirEcoMes(ano, mes); }
 
 /* ============================================================
    Metas (vida, carreira, projetos, estudos…)
@@ -1844,17 +2195,44 @@ $('#formHab').addEventListener('submit', e => {
 });
 
 /* ============================================================
-   Backup
+   Ajustes: perfil, planilha e backup
    ============================================================ */
-function renderBackup(){
-  $('#cardPlanilha').hidden = !!EMBUTIDA; // só no app do celular, onde a planilha é importada
-  const d = Object.keys(estado.historico).length;
-  $('#resumoDados').textContent = `Agora: ${estado.metas.length} ${estado.metas.length === 1 ? 'meta' : 'metas'}, ${estado.habitos.length} ${estado.habitos.length === 1 ? 'hábito' : 'hábitos'}, ${d} ${d === 1 ? 'dia' : 'dias'} com registro, ${estado.financas.lancamentos.length} ${estado.financas.lancamentos.length === 1 ? 'lançamento' : 'lançamentos'} e ${Object.keys(estado.financas.diario).length} ${Object.keys(estado.financas.diario).length === 1 ? 'dia' : 'dias'} com diário alterado.`;
+function renderAjustes(){
+  $('#cfgNome').value = estado.config.nome;
+  $('#cfgDiario').value = fmtNum2.format(estado.config.diarioPadrao / 100);
+  $('#erroCfg').textContent = '';
+  // Planilha: só no app (no computador ela já vem embutida no arquivo)
+  $('#cardPlanilha').hidden = !!EMBUTIDA;
+  $('#tituloPlanilha').textContent = TEM_PLANILHA ? 'Dados da planilha' : 'Importar planilha';
+  $('#textoPlanilha').innerHTML = TEM_PLANILHA
+    ? 'Quando a planilha mudar, importe o novo <strong>meus-dados-financas.json</strong> ou o código. Seus lançamentos, economias, metas e hábitos são mantidos.'
+    : 'Tem uma planilha de finanças? Importe o <strong>meus-dados-financas.json</strong> ou o código para ver os dados dela aqui. O que você já lançou continua.';
+  $('#rotuloPlanilha').textContent = TEM_PLANILHA ? 'Atualizar planilha' : 'Importar planilha';
+  $('#btnRemoverPlanilha').hidden = !TEM_PLANILHA || !!EMBUTIDA;
+  $('#textoApagar').textContent = EMBUTIDA
+    ? 'Remove metas, hábitos, histórico, perfil e tudo o que você lançou ou editou no app. A planilha original não é afetada.'
+    : 'Apaga tudo deste aparelho, inclusive a planilha importada, e volta para a tela de boas-vindas.';
+  const d = Object.keys(estado.historico).length, nl = estado.financas.lancamentos.length, ne = estado.economia.lancamentos.length;
+  $('#resumoDados').textContent = `Agora: ${estado.metas.length} ${estado.metas.length === 1 ? 'meta' : 'metas'}, ${estado.habitos.length} ${estado.habitos.length === 1 ? 'hábito' : 'hábitos'}, ${d} ${d === 1 ? 'dia' : 'dias'} com registro, ${nl} ${nl === 1 ? 'lançamento' : 'lançamentos'} e ${ne} ${ne === 1 ? 'economia adicionada' : 'economias adicionadas'}.`;
 }
+$('#formPerfil').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = lerValor($('#cfgDiario').value || '0');
+  if(!Number.isFinite(v) || v < 0){ $('#erroCfg').textContent = 'Informe um valor de 0 ou mais, por exemplo 20,00.'; $('#cfgDiario').focus(); return; }
+  estado.config.nome = $('#cfgNome').value.trim().slice(0, 40);
+  estado.config.diarioPadrao = v;
+  salvar(); recalcular(); renderAjustes(); avisar('Perfil salvo.');
+});
+$('#btnRemoverPlanilha').addEventListener('click', async () => {
+  if(await confirmar('Remover a planilha?', 'Os dados da planilha saem deste aparelho. O que você lançou, as economias, metas e hábitos continuam. Dá para importar a planilha de novo depois.', 'Remover', true)){
+    try{ localStorage.removeItem(CHAVE_PLANILHA); localStorage.setItem(CHAVE_INICIADO, '1'); }catch(err){ mostrarAvisoStorage(); return; }
+    location.reload();
+  }
+});
 $('#btnExportar').addEventListener('click', () => {
   // O backup leva também os dados da planilha, para restaurar tudo num aparelho novo
   const nome = `backup-painel-${chaveData(hoje())}.json`;
-  const blob = new Blob([JSON.stringify({...estado, versao:3, exportadoEm:new Date().toISOString(), planilha:limparPlanilha(DATA)}, null, 2)], {type:'application/json'});
+  const blob = new Blob([JSON.stringify({...estado, versao:3, exportadoEm:new Date().toISOString(), ...(TEM_PLANILHA ? {planilha:limparPlanilha(DATA)} : {})}, null, 2)], {type:'application/json'});
   const noCelular = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || matchMedia('(display-mode: standalone)').matches;
   const arquivo = typeof File === 'function' ? new File([blob], nome, {type:'application/json'}) : null;
   if(noCelular && arquivo && navigator.canShare && navigator.canShare({files:[arquivo]})){
@@ -1877,10 +2255,10 @@ $('#arqImport').addEventListener('change', async e => {
   if(await confirmar('Importar backup?', `O arquivo tem ${d.metas.length} meta(s), ${d.habitos.length} hábito(s) e ${d.financas.lancamentos.length} lançamento(s).\nVai substituir o que está salvo agora: ${estado.metas.length} meta(s), ${estado.habitos.length} hábito(s) e ${estado.financas.lancamentos.length} lançamento(s).`, 'Substituir')){
     estado = d; salvar();
     if(!EMBUTIDA && planilhaValida(obj.planilha)){ // backup completo: atualiza também a planilha
-      try{ localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(obj.planilha))); }catch(err){ mostrarAvisoStorage(); }
+      try{ localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(obj.planilha))); localStorage.setItem(CHAVE_INICIADO, '1'); }catch(err){ mostrarAvisoStorage(); }
       location.reload(); return;
     }
-    recalcular(); renderBackup(); avisar('Backup importado.');
+    recalcular(); renderAjustes(); avisar('Backup importado.');
   }
 });
 /* Atualizar os dados da planilha (app do celular) — por código colado */
@@ -1889,8 +2267,8 @@ $('#btnCodPlanilha').addEventListener('click', async () => {
   let obj; try{ obj = lerCodigo(cod.value); }catch(err){ avisar('Código incompleto ou inválido. Copie a mensagem inteira e cole de novo.'); cod.focus(); return; }
   const plan = planilhaDoArquivo(obj);
   if(!plan){ avisar('Esse código não tem os dados da planilha. Nada foi alterado.'); return; }
-  if(await confirmar('Atualizar a planilha?', 'Os dados da planilha serão trocados pelos do código. Seus lançamentos, ajustes de diário, metas e hábitos continuam.', 'Atualizar')){
-    try{ localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(plan))); }catch(err){ mostrarAvisoStorage(); return; }
+  if(await confirmar(TEM_PLANILHA ? 'Atualizar a planilha?' : 'Importar a planilha?', TEM_PLANILHA ? 'Os dados da planilha serão trocados pelos do código. Seus lançamentos, economias, metas e hábitos continuam.' : 'A planilha do código passa a aparecer em Finanças e Economia. O que você já lançou continua.', 'Confirmar')){
+    try{ localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(plan))); localStorage.setItem(CHAVE_INICIADO, '1'); }catch(err){ mostrarAvisoStorage(); return; }
     location.reload();
   }
 });
@@ -1901,14 +2279,21 @@ $('#arqPlanilha').addEventListener('change', async e => {
   let obj; try{ obj = JSON.parse(await arq.text()); }catch(err){ avisar('Arquivo inválido: não é um JSON legível. Nada foi alterado.'); return; }
   const plan = planilhaDoArquivo(obj);
   if(!plan){ avisar('Esse arquivo não tem os dados da planilha. Nada foi alterado.'); return; }
-  if(await confirmar('Atualizar a planilha?', 'Os dados da planilha serão trocados pelos do arquivo. Seus lançamentos, ajustes de diário, metas e hábitos continuam.', 'Atualizar')){
-    try{ localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(plan))); }catch(err){ mostrarAvisoStorage(); return; }
+  if(await confirmar(TEM_PLANILHA ? 'Atualizar a planilha?' : 'Importar a planilha?', TEM_PLANILHA ? 'Os dados da planilha serão trocados pelos do arquivo. Seus lançamentos, economias, metas e hábitos continuam.' : 'A planilha do arquivo passa a aparecer em Finanças e Economia. O que você já lançou continua.', 'Confirmar')){
+    try{ localStorage.setItem(CHAVE_PLANILHA, JSON.stringify(limparPlanilha(plan))); localStorage.setItem(CHAVE_INICIADO, '1'); }catch(err){ mostrarAvisoStorage(); return; }
     location.reload();
   }
 });
 $('#btnApagar').addEventListener('click', async () => {
-  if(await confirmar('Apagar tudo?', 'Metas, hábitos, histórico e os lançamentos e ajustes de diário feitos no app serão removidos deste navegador. A planilha original continua. Exporte um backup antes se quiser guardar. Isso não pode ser desfeito.', 'Apagar tudo', true)){
-    estado = estadoVazio(); salvar(); recalcular(); renderBackup(); avisar('Dados do app apagados.');
+  if(EMBUTIDA){
+    if(await confirmar('Apagar tudo?', 'Metas, hábitos, histórico, perfil e tudo o que você lançou ou editou no app serão removidos. A planilha original continua. Exporte um backup antes se quiser guardar. Isso não pode ser desfeito.', 'Apagar tudo', true)){
+      estado = estadoVazio(); salvar(); recalcular(); renderAjustes(); avisar('Dados do app apagados.');
+    }
+    return;
+  }
+  if(await confirmar('Apagar tudo?', 'Tudo será apagado deste aparelho, inclusive a planilha importada, e o app volta para a tela de boas-vindas. Exporte um backup antes se quiser guardar. Isso não pode ser desfeito.', 'Apagar tudo', true)){
+    try{ [CHAVE, CHAVE_PLANILHA, CHAVE_INICIADO].forEach(k => localStorage.removeItem(k)); }catch(err){}
+    location.replace(location.pathname);
   }
 });
 
