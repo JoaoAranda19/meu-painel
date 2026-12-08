@@ -892,6 +892,2599 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
   </form>
 </dialog>
 
+<script>/* js/nucleo/datas.js */
+/* ============================================================
+   NÚCLEO · Datas locais (nunca UTC)
+   Extraído de painel-financas.html sem alteração de regra.
+   Funciona no navegador (script comum) e no Node (testes).
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const N = raiz.Nucleo = raiz.Nucleo || {};
+
+  function hoje(){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  function chaveData(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+  function somaDias(d, n){ return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+  function lerData(s){ const [a,m,d] = s.split('-').map(Number); return new Date(a, m-1, d); }
+  function difDias(a, b){ return Math.round((a - b) / 86400000); }
+  const pad2 = n => String(n).padStart(2, '0');
+  /** Chave de um dia da planilha: "2026-10-12" (vai até o dia 31 em todos os meses, como na planilha) */
+  const chaveDia = (ano, mes, dia) => `${ano}-${pad2(mes + 1)}-${pad2(dia)}`;
+
+  N.datas = Object.freeze({hoje, chaveData, somaDias, lerData, difDias, pad2, chaveDia});
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/nucleo/financas.js */
+/* ============================================================
+   NÚCLEO · Finanças e economia — fórmulas exatas da planilha
+   Saldo dia 1/jan = E − (S + D) (cada ano da planilha recomeça do zero)
+   Saldo dia 1 dos demais meses = Saldo dia 31 do mês anterior + E − (S + D)
+   Saldo dias 2–31 = Saldo do dia anterior + E − (S + D)
+   Saída Total = SAÍDAS + DIÁRIO · Resultado (Performance) = ENTRADAS − Saída Total
+   Valores sempre em centavos (inteiros).
+
+   Extraído de painel-financas.html sem alteração de fórmula: o código das funções é o mesmo;
+   só passou a receber os dados e o estado por parâmetro, em vez de variáveis globais.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const N = raiz.Nucleo = raiz.Nucleo || {};
+  const MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+  const cent = v => (v == null ? 0 : Math.round(v * 100));
+  const MES_VAZIO = Object.freeze({mes:'', diario:null, lanc:Object.freeze({})});
+
+  /**
+   * Situação do saldo pelas faixas de cor da planilha (formatação condicional da coluna Saldo).
+   * Mesmas regras e mesma ordem de prioridade do .xlsx; valores em centavos.
+   */
+  function faixaSaldo(c){
+    if(c >= 0 && c <= 100000) return {codigo:'medio', rotulo:'médio'};
+    if(c >= 100000 && c <= 200000) return {codigo:'bom', rotulo:'bom'};
+    if(c > 200000) return {codigo:'muito_bom', rotulo:'muito bom'};
+    if(c >= -49999 && c <= 0) return {codigo:'vermelho', rotulo:'no vermelho'};
+    if(c < -50000) return {codigo:'vermelho_forte', rotulo:'no vermelho (abaixo de −R$ 500)'};
+    return {codigo:'sem_faixa', rotulo:'fora das faixas da planilha'};
+  }
+
+  /**
+   * Cria o motor de cálculo.
+   * opcoes.dados        planilha ({anos, conferencia, economia}) ou {anos:{}, conferencia:{}, economia:null}
+   * opcoes.obterEstado  função que devolve o estado atual (lido, nunca alterado)
+   * opcoes.anos         (opcional) array a ser preenchido com os anos exibidos (mantém a identidade)
+   * opcoes.composicao   (opcional) formata a fórmula de origem de uma célula (texto da tela)
+   * opcoes.hoje         (opcional) função que devolve a data de hoje (para testes)
+   */
+  function criarMotor(opcoes){
+    const DATA = opcoes.dados;
+    const obterEstado = opcoes.obterEstado;
+    const composicao = opcoes.composicao || (() => '');
+    const hoje = opcoes.hoje || N.datas.hoje;
+    const {chaveDia, pad2} = N.datas;
+    const ANOS = opcoes.anos || [];
+    const ANOS_PLANILHA = Object.keys(DATA.anos);
+    const ehPlanilha = ano => ANOS_PLANILHA.includes(ano);
+    const BASE = {};  // planilha pura (usada na conferência)
+    const CALC = {};  // planilha + lançamentos e ajustes do usuário (usada na tela)
+    let IDX_LANC = {}; // lançamentos do usuário indexados por dia
+
+    /** Dias de um mês: a planilha usa sempre 31; nos demais anos, o calendário real */
+    const diasNoMes = (ano, mes) => ehPlanilha(ano) ? 31 : new Date(+ano, mes + 1, 0).getDate();
+    /** Valor de uma entrada/saída da planilha, já com a edição feita no app (se houver) */
+    function valorPlanilha(l, tipo, k, comEdicoes, est = obterEstado()){
+      if(l[tipo] == null) return 0;
+      const aj = comEdicoes ? est.financas.ajustes[`${k}|${tipo}`] : null;
+      return aj ? (aj.removido ? 0 : aj.valor) : cent(l[tipo]);
+    }
+    /**
+     * Gasto diário de um dia sem alteração: o da planilha (anos dela) ou o padrão do perfil,
+     * que só conta a partir do dia em que a pessoa começou a usar o app (config.inicio).
+     */
+    function diarioPadraoDoDia(ano, mes, dia, comEdicoes = true, est = null){
+      if(ehPlanilha(ano)) return cent(DATA.anos[ano][mes].diario);
+      if(!comEdicoes) return 0;
+      const e = est || obterEstado();
+      const inicio = e.config.inicio || '';
+      return chaveDia(ano, mes, dia) >= inicio ? e.config.diarioPadrao : 0;
+    }
+    /** Cálculo de um ano (mesmo código do painel), com estado e índice de lançamentos explícitos */
+    function calcAno(ano, comEdicoes, saldoInicial, est, idx){
+      let saldo = saldoInicial;
+      const plan = ehPlanilha(ano) ? DATA.anos[ano] : null;
+      return MESES.map((nome, mi) => {
+        const m = plan ? plan[mi] : MES_VAZIO, nd = diasNoMes(ano, mi);
+        const dias = []; let E = 0, S = 0, D = 0, alterados = 0, nLanc = 0;
+        const dPlan = plan ? cent(m.diario) : diarioPadraoDoDia(ano, mi, nd, comEdicoes, est);
+        for(let dia = 1; dia <= nd; dia++){
+          const l = m.lanc[dia] || {}, k = chaveDia(ano, mi, dia);
+          let e = valorPlanilha(l, 'e', k, comEdicoes, est), s = valorPlanilha(l, 's', k, comEdicoes, est), d = plan ? dPlan : diarioPadraoDoDia(ano, mi, dia, comEdicoes, est), diarioAlterado = false;
+          const extras = comEdicoes ? (idx[k] || []) : [];
+          extras.forEach(x => { if(x.tipo === 'e') e += x.valor; else s += x.valor; });
+          nLanc += extras.length;
+          if(comEdicoes && Object.prototype.hasOwnProperty.call(est.financas.diario, k)){ d = est.financas.diario[k]; diarioAlterado = true; alterados++; }
+          saldo = saldo + e - (s + d);
+          E += e; S += s; D += d;
+          dias.push({dia, l, e, s, d, saldo, diarioAlterado});
+        }
+        const saidaTotal = S + D;
+        return {mes: plan ? m.mes : nome.toUpperCase(), diario: dPlan, nDias: nd, dias, E, S, D, saidaTotal, performance: E - saidaTotal, saldo31: saldo, alterados, nLanc};
+      });
+    }
+    /**
+     * Calcula todos os anos para um estado, opcionalmente com lançamentos extras (hipotéticos).
+     * Não altera o estado nem o motor: devolve {anos, calc, idx} novos.
+     */
+    function calcularTudo(est, extras = []){
+      const anosSet = new Set([...ANOS_PLANILHA, String(hoje().getFullYear())]);
+      est.financas.lancamentos.forEach(x => anosSet.add(x.ano));
+      Object.keys(est.financas.diario).forEach(k => anosSet.add(k.slice(0, 4)));
+      est.economia.lancamentos.forEach(x => anosSet.add(x.ano));
+      extras.forEach(x => anosSet.add(x.ano));
+      const anos = [...anosSet].sort();
+      const idx = {};
+      est.financas.lancamentos.concat(extras).forEach(x => { (idx[chaveDia(x.ano, x.mes, x.dia)] ||= []).push(x); });
+      const calc = {};
+      anos.forEach(a => {
+        const ant = calc[String(+a - 1)];
+        calc[a] = calcAno(a, true, (!ehPlanilha(a) && ant) ? ant[11].saldo31 : 0, est, idx);
+      });
+      return {anos, calc, idx};
+    }
+    /** Compatível com o painel: calcularAno(ano, comEdicoes, saldoInicial) sobre o estado atual */
+    function calcularAno(ano, comEdicoes, saldoInicial = 0){
+      return calcAno(ano, comEdicoes, saldoInicial, comEdicoes ? obterEstado() : null, IDX_LANC);
+    }
+    ANOS_PLANILHA.forEach(a => { BASE[a] = calcAno(a, false, 0, null, {}); });
+    /** Recalcula tudo e atualiza ANOS e CALC no lugar (as referências do painel continuam válidas) */
+    function recalcular(){
+      const r = calcularTudo(obterEstado());
+      ANOS.splice(0, ANOS.length, ...r.anos);
+      IDX_LANC = r.idx;
+      Object.keys(CALC).forEach(a => { delete CALC[a]; });
+      r.anos.forEach(a => { CALC[a] = r.calc[a]; });
+    }
+    /** Confere a planilha pura com a linha "Conferência" de cada mês */
+    function verificar(){
+      if(!ANOS_PLANILHA.length) return {total:0, divergencias:[]};
+      const div = []; let total = 0;
+      ANOS_PLANILHA.forEach(a => BASE[a].forEach((m, i) => {
+        total++;
+        const esp = DATA.conferencia[a][i].map(cent);
+        [m.E, m.S, m.D, m.saidaTotal, m.performance, m.saldo31].forEach((v, k) => { if(v !== esp[k]) div.push(`${m.mes}/${a} campo ${k}: ${v} × ${esp[k]}`); });
+      }));
+      return {total, divergencias: div};
+    }
+    /** Lançamentos (da planilha, com edições, e do usuário) de um mês, em ordem de dia */
+    function lancamentos(ano, mes){
+      const est = obterEstado();
+      const out = [], plan = ehPlanilha(ano) ? DATA.anos[ano][mes] : MES_VAZIO;
+      for(let dia = 1; dia <= diasNoMes(ano, mes); dia++){
+        const l = plan.lanc[dia] || {}, k = chaveDia(ano, mes, dia);
+        ['e', 's'].forEach(t => {
+          if(l[t] == null) return;
+          const chave = `${k}|${t}`, aj = est.financas.ajustes[chave];
+          out.push({tipo:t, dia, chave, original:cent(l[t]),
+            valor: aj && !aj.removido ? aj.valor : cent(l[t]),
+            nota: (aj && aj.descricao) || l['n' + t] || (t === 'e' ? 'Entrada' : 'Saída'),
+            comp: aj ? '' : composicao(l['f' + t]), editado: !!aj && !aj.removido, removido: !!(aj && aj.removido)});
+        });
+        (IDX_LANC[k] || []).forEach(x =>
+          out.push({tipo:x.tipo, dia, valor:x.valor, nota:x.descricao || (x.tipo === 'e' ? 'Entrada' : 'Saída'), comp:'', id:x.id}));
+      }
+      return out;
+    }
+    /** Posição de hoje dentro dos anos calculados (ou o ponto mais próximo) */
+    function posHoje(){
+      const h = hoje(), a = String(h.getFullYear());
+      if(ANOS.includes(a)) return {ano:a, mes:h.getMonth(), dia:h.getDate(), dentro:true};
+      if(h < new Date(+ANOS[0], 0, 1)) return {ano:ANOS[0], mes:0, dia:1, dentro:false};
+      return {ano:ANOS[ANOS.length-1], mes:11, dia:31, dentro:false};
+    }
+
+    /* ---------------- Economia ---------------- */
+    const ANO_ECO_PLAN = DATA.economia ? String(DATA.economia.ano) : null;
+    /** Anos com economia: os de Finanças + o da aba Economia da planilha + os com economias adicionadas */
+    function anosEconomia(){
+      const est = obterEstado();
+      const s = new Set(ANOS);
+      if(ANO_ECO_PLAN) s.add(ANO_ECO_PLAN);
+      est.economia.lancamentos.forEach(x => s.add(x.ano));
+      Object.keys(est.economia.ajustes).forEach(k => s.add(k.slice(0, 4)));
+      return [...s].sort();
+    }
+    /**
+     * Economia de um ano, mês a mês:
+     *  entradas = valor editado › valor da aba Economia da planilha › soma das entradas de Finanças
+     *  economia = valor guardado no mês (editado › planilha › 0) + economias adicionadas
+     */
+    function dadosEconomia(ano){
+      const est = obterEstado();
+      const plan = ano === ANO_ECO_PLAN ? DATA.economia.linhas : null;
+      let totE = 0, totD = 0;
+      const linhas = MESES.map((_, i) => {
+        const aj = est.economia.ajustes[`${ano}-${pad2(i + 1)}`] || {};
+        const extras = est.economia.lancamentos.filter(x => x.ano === ano && x.mes === i);
+        const planD = plan ? cent(plan[i][1]) : null, planE = plan ? cent(plan[i][2]) : 0;
+        const autoD = CALC[ano] ? CALC[ano][i].E : 0;
+        const d = aj.entradas != null ? aj.entradas : (planD != null ? planD : autoD);
+        const base = aj.economia != null ? aj.economia : planE;
+        const e = base + extras.reduce((s, x) => s + x.valor, 0);
+        totD += d; totE += e;
+        return {i, d, e, base, extras, planD, planE, autoD, ajustado: aj.entradas != null || aj.economia != null};
+      });
+      return {ano, linhas, totE, totD};
+    }
+
+    return {ANOS, CALC, BASE, ANOS_PLANILHA, TEM_PLANILHA: ANOS_PLANILHA.length > 0, ANO_ECO_PLAN, MES_VAZIO,
+      ehPlanilha, diasNoMes, valorPlanilha, diarioPadraoDoDia, calcularAno, calcularTudo, recalcular, verificar,
+      lancamentos, posHoje, anosEconomia, dadosEconomia};
+  }
+
+  N.financas = Object.freeze({MESES, cent, faixaSaldo, criarMotor});
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/nucleo/metas-habitos.js */
+/* ============================================================
+   NÚCLEO · Metas e hábitos
+   Extraído de painel-financas.html sem alteração de regra.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const N = raiz.Nucleo = raiz.Nucleo || {};
+  const {chaveData, somaDias, lerData, difDias} = N.datas;
+
+  /* ---------------- Metas ---------------- */
+  /** Progresso: concluída = 100; com etapas = % de etapas feitas; sem etapas = valor manual */
+  const progresso = m => m.concluida ? 100 : m.etapas.length ? Math.round(m.etapas.filter(e => e.feita).length / m.etapas.length * 100) : m.progresso;
+  const feita = m => m.concluida || progresso(m) >= 100;
+  const ordemPrazo = (a, b) => (a.prazo || '9999-99-99').localeCompare(b.prazo || '9999-99-99');
+  /** Texto e classe do prazo, como aparecem na tela; null quando não há prazo ou a meta já foi feita */
+  function prazoInfo(m, hoje){
+    if(!m.prazo) return null;
+    const dias = difDias(lerData(m.prazo), hoje), quando = lerData(m.prazo).toLocaleDateString('pt-BR');
+    if(feita(m)) return null;
+    if(dias < 0) return {cls:'atraso', txt:`Atrasada ${-dias} ${dias === -1 ? 'dia' : 'dias'}`};
+    if(dias === 0) return {cls:'alerta', txt:'Vence hoje'};
+    if(dias <= 14) return {cls:'alerta', txt:dias === 1 ? 'Falta 1 dia' : `Faltam ${dias} dias`};
+    return {cls:'', txt:`Até ${quando}`};
+  }
+
+  /* ---------------- Hábitos ---------------- */
+  const feito = (historico, id, d) => (historico[chaveData(d)] || []).includes(id);
+  /** Dias seguidos até hoje; se hoje ainda não foi marcado, a contagem começa de ontem */
+  function sequencia(historico, id, hoje){ let d = hoje; if(!feito(historico, id, d)) d = somaDias(d, -1); let n = 0; while(feito(historico, id, d)){ n++; d = somaDias(d, -1); } return n; }
+
+  N.metas = Object.freeze({progresso, feita, ordemPrazo, prazoInfo});
+  N.habitos = Object.freeze({feito, sequencia});
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/ferramentas.js */
+/* ============================================================
+   ATLAS · Ferramentas de LEITURA (Fase 1)
+   - Cada ferramenta tem um contrato de entrada validado e uma saída estruturada.
+   - Trabalham sobre uma CÓPIA CONGELADA do estado: não conseguem alterar nada
+     (qualquer tentativa de escrita lança erro em modo estrito).
+   - Todos os valores monetários em centavos (inteiros), como no núcleo.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+  const N = raiz.Nucleo;
+
+  const clonar = o => JSON.parse(JSON.stringify(o));
+  function congelar(o){
+    if(o && typeof o === 'object' && !Object.isFrozen(o)){ Object.freeze(o); Object.values(o).forEach(congelar); }
+    return o;
+  }
+  const normalizar = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+  /* ---------------- Contratos ---------------- */
+  const HIPOTETICO = {
+    tipo: {tipo: 'opcao', opcoes: ['e', 's'], obrigatorio: true},
+    valor_centavos: {tipo: 'inteiro', min: 1, max: 100000000000, obrigatorio: true},
+    data: {tipo: 'data', obrigatorio: true},
+    descricao: {tipo: 'texto', max: 80},
+    // Fase 4.2: compra parcelada. valor_centavos é o TOTAL; a ferramenta divide em parcelas mensais
+    // (centavos exatos: a sobra vai para as primeiras) a partir de "data". Só monta lançamentos
+    // hipotéticos; o cálculo continua sendo o mesmo motor de sempre.
+    parcelas: {tipo: 'inteiro', min: 1, max: 60}
+  };
+  const CONTRATOS = {
+    consultar_saldo: {
+      descricao: 'Saldo no fim de um dia (padrão: hoje) e a situação pelas faixas de cor da planilha.',
+      entrada: {data: {tipo: 'data'}},
+      saida: '{data, saldo_centavos, faixa:{codigo, rotulo}, ano_da_planilha}'
+    },
+    resumo_mes: {
+      descricao: 'Totais de um mês (padrão: mês atual); no mês atual, também o que já aconteceu até hoje.',
+      entrada: {ano: {tipo: 'ano'}, mes: {tipo: 'inteiro', min: 1, max: 12}},
+      saida: '{ano, mes, nome_mes, entradas_centavos, saidas_centavos (só lançamentos), diario_centavos, saida_total_centavos (= saídas + diário), resultado_centavos (= entradas − saída total), saldo_inicio_centavos (antes do dia 1), saldo_fim_centavos (= inicial + resultado), menor_saldo, dias_no_vermelho, lancamentos, ate_hoje?}'
+    },
+    consultar_metas: {
+      descricao: 'Metas com progresso, etapas e situação do prazo.',
+      entrada: {situacao: {tipo: 'opcao', opcoes: ['andamento', 'concluidas', 'todas']}, busca: {tipo: 'texto', max: 60}},
+      saida: '{situacao, total, metas:[{id, titulo, area, progresso, concluida, etapas_feitas, etapas_total, prazo, dias_para_prazo, situacao_prazo}]}'
+    },
+    consultar_habitos: {
+      descricao: 'Hábitos: feitos hoje, sequência de dias e os últimos 7 dias.',
+      entrada: {},
+      saida: '{total, feitos_hoje, habitos:[{id, nome, feito_hoje, sequencia, ultimos_7}]}'
+    },
+    projetar: {
+      descricao: 'Projeção do saldo de hoje até uma data ("AAAA-MM-DD") ou até o fim de um mês ("AAAA-MM"), com lançamentos hipotéticos opcionais que NÃO são gravados. Um hipotético com "parcelas" divide o valor total em parcelas mensais. Sem "ate", vai até o fim do mês atual ou do mês da última parcela.',
+      entrada: {ate: {tipo: 'data_ou_mes'}, hipoteticos: {tipo: 'lista', max: 20, item: HIPOTETICO}},
+      saida: '{de, ate, saldo_hoje_centavos, saldo_final_centavos, faixa_final, menor_saldo:{centavos, data}, primeiro_dia_negativo, dias_negativos, hipoteticos_aplicados, impacto_centavos, hipoteticos_detalhe?:[{data, tipo, valor_centavos, parcela, dentro_do_periodo}], reinicia_em_janeiro, meses_sem_lancamentos:["AAAA-MM"]}'
+    },
+    margem_gasto: {
+      descricao: 'Quanto ainda dá para gastar a partir de hoje e chegar a uma data ("AAAA-MM-DD" ou fim do mês "AAAA-MM"; padrão: fim do mês atual) com um valor guardado, sem ficar no vermelho no caminho. Usa a mesma projeção de "projetar"; não grava nada.',
+      entrada: {economizar_centavos: {tipo: 'inteiro', min: 0, max: 100000000000}, ate: {tipo: 'data_ou_mes'}},
+      saida: '{de, ate, economizar_centavos, saldo_hoje_centavos, saldo_final_centavos, menor_saldo:{centavos, data}, limite_centavos, motivo}'
+    }
+  };
+
+  /* ---------------- Validação ---------------- */
+  function erro(codigo, mensagem){ return {ok: false, erro: {codigo, mensagem}}; }
+  function validarCampo(nome, regra, v){
+    switch(regra.tipo){
+      case 'data':
+        if(typeof v !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v)) return `"${nome}" deve ser uma data AAAA-MM-DD`;
+        return null;
+      case 'data_ou_mes':
+        if(typeof v !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/.test(v)) return `"${nome}" deve ser AAAA-MM-DD ou AAAA-MM`;
+        return null;
+      case 'ano':
+        if(!/^\d{4}$/.test(String(v)) || +v < 2000 || +v > 2100) return `"${nome}" deve ser um ano entre 2000 e 2100`;
+        return null;
+      case 'inteiro':
+        if(!Number.isInteger(v) || (regra.min != null && v < regra.min) || (regra.max != null && v > regra.max)) return `"${nome}" deve ser um inteiro entre ${regra.min} e ${regra.max}`;
+        return null;
+      case 'opcao':
+        if(!regra.opcoes.includes(v)) return `"${nome}" deve ser um de: ${regra.opcoes.join(', ')}`;
+        return null;
+      case 'texto':
+        if(typeof v !== 'string' || v.length > regra.max) return `"${nome}" deve ser um texto de até ${regra.max} caracteres`;
+        return null;
+      case 'lista':
+        if(!Array.isArray(v) || v.length > regra.max) return `"${nome}" deve ser uma lista de até ${regra.max} itens`;
+        for(let i = 0; i < v.length; i++){ const r = validarObjeto(regra.item, v[i], `${nome}[${i}]`); if(r) return r; }
+        return null;
+      default: return `regra desconhecida para "${nome}"`;
+    }
+  }
+  function validarObjeto(esquema, obj, prefixo = ''){
+    if(obj == null) obj = {};
+    if(typeof obj !== 'object' || Array.isArray(obj)) return `${prefixo || 'entrada'} deve ser um objeto`;
+    for(const k of Object.keys(obj)) if(!(k in esquema)) return `campo desconhecido: ${prefixo ? prefixo + '.' : ''}${k}`;
+    for(const [k, regra] of Object.entries(esquema)){
+      if(obj[k] == null){ if(regra.obrigatorio) return `campo obrigatório: ${prefixo ? prefixo + '.' : ''}${k}`; continue; }
+      const r = validarCampo(prefixo ? `${prefixo}.${k}` : k, regra, obj[k]); if(r) return r;
+    }
+    return null;
+  }
+
+  /* ---------------- Ferramentas ---------------- */
+  /**
+   * opcoes.dados        planilha (ou estrutura vazia)
+   * opcoes.obterEstado  função que devolve o estado atual (só é lido e copiado)
+   * opcoes.hoje         (opcional) data de hoje, para testes
+   */
+  function criarFerramentas(opcoes){
+    const hojeF = opcoes.hoje || N.datas.hoje;
+    const dados = congelar(clonar(opcoes.dados));
+    const {chaveData, chaveDia, lerData, difDias, somaDias} = N.datas;
+    const {MESES, faixaSaldo} = N.financas;
+
+    function contexto(){
+      const est = congelar(clonar(opcoes.obterEstado()));
+      const hoje = hojeF();
+      const motor = N.financas.criarMotor({dados, obterEstado: () => est, hoje: () => hoje});
+      motor.recalcular();
+      return {est, motor, hoje};
+    }
+    function partes(data){ const [a, m, d] = data.split('-'); return {ano: a, mes: +m - 1, dia: d ? +d : null}; }
+    function diaValido(motor, p, anos = motor.ANOS){
+      if(!anos.includes(p.ano)) return `não há dados para ${p.ano}`;
+      if(p.dia != null && p.dia > motor.diasNoMes(p.ano, p.mes)) return `o dia ${p.dia} não existe em ${MESES[p.mes].toLowerCase()} de ${p.ano}`;
+      return null;
+    }
+
+    const impl = {
+      consultar_saldo({data}, {motor, hoje}){
+        data = data || chaveData(hoje);
+        const p = partes(data), inval = diaValido(motor, p);
+        if(inval) return erro('sem_dados', inval);
+        const saldo = motor.CALC[p.ano][p.mes].dias[p.dia - 1].saldo;
+        return {ok: true, dados: {data, saldo_centavos: saldo, faixa: faixaSaldo(saldo), ano_da_planilha: motor.ehPlanilha(p.ano)}};
+      },
+
+      resumo_mes({ano, mes}, {motor, hoje}){
+        ano = ano != null ? String(ano) : String(hoje.getFullYear());
+        const mi = mes != null ? mes - 1 : hoje.getMonth();
+        if(!motor.ANOS.includes(ano)) return erro('sem_dados', `não há dados para ${ano}`);
+        const m = motor.CALC[ano][mi];
+        const menor = m.dias.reduce((a, d) => d.saldo < a.saldo ? d : a);
+        const lanc = motor.lancamentos(ano, mi).filter(l => !l.removido);
+        const r = {ano, mes: mi + 1, nome_mes: MESES[mi], entradas_centavos: m.E, saidas_centavos: m.S, diario_centavos: m.D,
+          // saldo ANTES do dia 1 (o saldo do dia 1 já desconta o movimento daquele dia): inicial + resultado = final
+          saida_total_centavos: m.saidaTotal, resultado_centavos: m.performance, saldo_inicio_centavos: m.dias[0].saldo - m.dias[0].e + m.dias[0].s + m.dias[0].d,
+          saldo_fim_centavos: m.saldo31, menor_saldo: {centavos: menor.saldo, dia: menor.dia},
+          dias_no_vermelho: m.dias.filter(d => d.saldo < 0).length,
+          lancamentos: {entradas: lanc.filter(l => l.tipo === 'e').length, saidas: lanc.filter(l => l.tipo === 's').length}};
+        if(ano === String(hoje.getFullYear()) && mi === hoje.getMonth()){
+          const ate = m.dias.slice(0, hoje.getDate());
+          const E = ate.reduce((s, d) => s + d.e, 0), S = ate.reduce((s, d) => s + d.s, 0), D = ate.reduce((s, d) => s + d.d, 0);
+          r.ate_hoje = {dia: hoje.getDate(), entradas_centavos: E, saidas_centavos: S, diario_centavos: D, saida_total_centavos: S + D};
+        }
+        return {ok: true, dados: r};
+      },
+
+      consultar_metas({situacao = 'andamento', busca}, {est, hoje}){
+        let metas = est.metas.filter(m => situacao === 'todas' || (situacao === 'concluidas') === N.metas.feita(m));
+        if(busca){ const b = normalizar(busca); metas = metas.filter(m => normalizar(m.titulo).includes(b)); }
+        metas = [...metas].sort(N.metas.ordemPrazo).map(m => {
+          const info = N.metas.prazoInfo(m, hoje), dias = m.prazo ? difDias(lerData(m.prazo), hoje) : null;
+          const situacao_prazo = !m.prazo ? 'sem_prazo' : !info ? 'concluida' : info.cls === 'atraso' ? 'atrasada' : dias === 0 ? 'vence_hoje' : info.cls === 'alerta' ? 'proxima' : 'no_prazo';
+          return {id: m.id, titulo: m.titulo, area: m.categoria, progresso: N.metas.progresso(m), concluida: N.metas.feita(m),
+            etapas_feitas: m.etapas.filter(e => e.feita).length, etapas_total: m.etapas.length, prazo: m.prazo, dias_para_prazo: dias, situacao_prazo};
+        });
+        return {ok: true, dados: {situacao, total: metas.length, metas}};
+      },
+
+      consultar_habitos(_, {est, hoje}){
+        const habitos = est.habitos.map(h => ({id: h.id, nome: h.nome,
+          feito_hoje: N.habitos.feito(est.historico, h.id, hoje),
+          sequencia: N.habitos.sequencia(est.historico, h.id, hoje),
+          ultimos_7: [...Array(7).keys()].map(i => N.habitos.feito(est.historico, h.id, somaDias(hoje, i - 6)))}));
+        return {ok: true, dados: {total: habitos.length, feitos_hoje: habitos.filter(h => h.feito_hoje).length, habitos}};
+      },
+
+      projetar({ate, hipoteticos = []}, {est, motor, hoje}){
+        const de = chaveData(hoje), anoHoje = String(hoje.getFullYear());
+        // parcelas: cada hipotético vira N lançamentos mensais, no mesmo dia (ou no último dia do mês, se não existir)
+        const lista = [];
+        for(const h of hipoteticos){
+          const n = h.parcelas || 1, base = Math.floor(h.valor_centavos / n), sobra = h.valor_centavos - base * n;
+          const p0 = partes(h.data);
+          for(let i = 0; i < n; i++){
+            const mAbs = p0.mes + i, ano = String(+p0.ano + Math.floor(mAbs / 12)), mes = mAbs % 12;
+            // calendário real (anos de planilha têm grade de 31 dias, mas "31/02" não é uma data de parcela)
+            const dia = Math.min(p0.dia, new Date(+ano, mes + 1, 0).getDate());
+            lista.push({ano, mes, dia, tipo: h.tipo, valor: base + (i < sobra ? 1 : 0),
+              descricao: (h.descricao || '') + (n > 1 ? ` (parcela ${i + 1}/${n})` : ''), parcela: n > 1 ? `${i + 1}/${n}` : null});
+          }
+        }
+        if(lista.length > 120) return erro('entrada_invalida', 'parcelas demais na simulação (máximo 120 lançamentos)');
+        const ultimoHip = lista.reduce((m, x) => { const k = chaveDia(x.ano, x.mes, x.dia); return k > m ? k : m; }, '');
+        if(!ate) ate = ultimoHip.slice(0, 7) > `${anoHoje}-${N.datas.pad2(hoje.getMonth() + 1)}` ? ultimoHip.slice(0, 7) : `${anoHoje}-${N.datas.pad2(hoje.getMonth() + 1)}`;
+        const extras = lista.map((x, i) => ({id: `hipotetico-${i}`, ano: x.ano, mes: x.mes, dia: x.dia, tipo: x.tipo, valor: x.valor, descricao: x.descricao}));
+        const comHip = motor.calcularTudo(est, extras), semHip = extras.length ? motor.calcularTudo(est) : comHip;
+        const pa = partes(ate);
+        if(pa.dia == null){ if(!comHip.anos.includes(pa.ano)) return erro('sem_dados', `não há dados para ${pa.ano}`); pa.dia = motor.diasNoMes(pa.ano, pa.mes); ate = chaveDia(pa.ano, pa.mes, pa.dia); }
+        const inval = diaValido(motor, pa, comHip.anos); if(inval) return erro('sem_dados', inval);
+        for(const x of extras){ const iv = diaValido(motor, x, comHip.anos); if(iv) return erro('data_invalida', `hipotético: ${iv}`); }
+        if(ate < de) return erro('data_passada', `a data final (${ate}) é anterior a hoje (${de})`);
+        const serie = calc => { const out = []; for(const a of comHip.anos){ if(!calc[a]) continue; calc[a].forEach((m, mi) => m.dias.forEach(d => { const k = chaveDia(a, mi, d.dia); if(k >= de && k <= ate) out.push({data: k, saldo: d.saldo}); })); } return out; };
+        const s = serie(comHip.calc);
+        if(!s.length) return erro('sem_dados', 'não há dias no período pedido');
+        const menor = s.reduce((a, d) => d.saldo < a.saldo ? d : a), neg = s.filter(d => d.saldo < 0);
+        const finalBase = extras.length ? (serie(semHip.calc).slice(-1)[0] || {saldo: 0}).saldo : s[s.length - 1].saldo;
+        // Leitura dos MESMOS saldos diários do motor (nenhuma fórmula nova): saldo no fim de cada mês,
+        // saldo após a última parcela e a mesma data no cenário sem a compra.
+        const saldosPorData = calc => { const out = {}; for(const a of calc.anos){ if(!calc.calc[a]) continue; calc.calc[a].forEach((m, mi) => m.dias.forEach(d => { out[chaveDia(a, mi, d.dia)] = d.saldo; })); } return out; };
+        const comData = saldosPorData(comHip), semData = saldosPorData(semHip);
+        const fimDoMes = (ano, mi) => chaveDia(ano, mi, new Date(+ano, mi + 1, 0).getDate());
+        const saldoFimPorMes = [];
+        for(let y = +de.slice(0, 4), mi = +de.slice(5, 7) - 1, n = 0; n < 61; n++){
+          const mes = `${y}-${N.datas.pad2(mi + 1)}`;
+          if(mes > ate.slice(0, 7)) break;
+          const k = fimDoMes(String(y), mi);
+          if(k <= ate && comData[k] !== undefined) saldoFimPorMes.push({mes, data: k, saldo: comData[k], sem_compra: semData[k] !== undefined ? semData[k] : null});
+          if(++mi > 11){ mi = 0; y++; }
+        }
+        const fimAtual = saldoFimPorMes.find(x => x.mes === de.slice(0, 7)) || null;
+        const painelFins = {
+          saldo_fim_mes_atual_centavos: fimAtual ? fimAtual.saldo : null,
+          saldo_fim_por_mes: saldoFimPorMes.map(x => ({mes: x.mes, data: x.data, saldo_centavos: x.saldo, sem_compra_centavos: x.sem_compra})),
+          ...(hipoteticos.some(h => (h.parcelas || 1) > 1) ? {ultima_parcela: {data: ultimoHip, saldo_apos_centavos: comData[ultimoHip] !== undefined ? comData[ultimoHip] : null, dentro_do_periodo: ultimoHip <= ate}} : {}),
+          sem_compra: {saldo_no_fim_centavos: finalBase, saldo_fim_mes_atual_centavos: semData[fimDoMes(anoHoje, hoje.getMonth())] !== undefined ? semData[fimDoMes(anoHoje, hoje.getMonth())] : null}
+        };
+        return {ok: true, dados: {de, ate, saldo_hoje_centavos: s[0].saldo, saldo_final_centavos: s[s.length - 1].saldo, faixa_final: faixaSaldo(s[s.length - 1].saldo),
+          menor_saldo: {centavos: menor.saldo, data: menor.data}, primeiro_dia_negativo: neg.length ? neg[0].data : null, dias_negativos: neg.length,
+          hipoteticos_aplicados: extras.length, impacto_centavos: s[s.length - 1].saldo - finalBase,
+          ...(lista.length ? {hipoteticos_detalhe: lista.map(x => { const k = chaveDia(x.ano, x.mes, x.dia);
+            return {data: k, tipo: x.tipo, valor_centavos: x.valor, parcela: x.parcela, dentro_do_periodo: k >= de && k <= ate}; })} : {}),
+          ...painelFins,
+          reinicia_em_janeiro: comHip.anos.filter(a => a > anoHoje && a <= pa.ano && motor.ehPlanilha(a)),
+          // meses do período sem nenhuma entrada, saída ou gasto diário registrado (a projeção não prevê renda nem gastos ali)
+          meses_sem_lancamentos: (() => { const out = []; for(const a of semHip.anos){ if(!semHip.calc[a]) continue; semHip.calc[a].forEach((m, mi) => {
+            const k = `${a}-${N.datas.pad2(mi + 1)}`; if(k >= de.slice(0, 7) && k <= ate.slice(0, 7) && !m.E && !m.S && !m.D) out.push(k); }); } return out; })()}};
+      },
+
+      /* Um gasto extra feito hoje reduz igualmente todos os saldos seguintes. Então o limite é o menor entre:
+         (saldo previsto na data final − valor a guardar) e (menor saldo previsto no período, para não ficar negativo). */
+      margem_gasto({economizar_centavos = 0, ate}, ctx){
+        const p = impl.projetar({ate}, ctx);
+        if(!p.ok) return p;
+        const d = p.dados;
+        if(d.reinicia_em_janeiro.length) return erro('periodo_com_reinicio',
+          `em ${d.reinicia_em_janeiro.join(', ')} o saldo recomeça do zero em janeiro, como na planilha; escolha uma data até dezembro de ${ctx.hoje.getFullYear()}`);
+        const pelaMeta = d.saldo_final_centavos - economizar_centavos, peloCaminho = d.menor_saldo.centavos;
+        const limite = Math.max(0, Math.min(pelaMeta, peloCaminho));
+        const motivo = pelaMeta <= 0 ? 'saldo_final_insuficiente' : peloCaminho <= 0 ? 'fica_no_vermelho'
+          : pelaMeta <= peloCaminho ? 'valor_a_guardar' : 'menor_saldo_do_periodo';
+        return {ok: true, dados: {de: d.de, ate: d.ate, economizar_centavos, saldo_hoje_centavos: d.saldo_hoje_centavos,
+          saldo_final_centavos: d.saldo_final_centavos, menor_saldo: d.menor_saldo, limite_centavos: limite, motivo}};
+      }
+    };
+
+    function executar(nome, entrada){
+      const contrato = CONTRATOS[nome];
+      if(!contrato) return erro('ferramenta_desconhecida', `ferramenta inexistente: ${nome}`);
+      const inval = validarObjeto(contrato.entrada, entrada);
+      if(inval) return erro('entrada_invalida', inval);
+      try{ return congelar(Object.assign({ferramenta: nome}, impl[nome](clonar(entrada || {}), contexto()))); }
+      catch(e){ return erro('erro_interno', String(e && e.message || e)); }
+    }
+    const listar = () => clonar(Object.entries(CONTRATOS).map(([nome, c]) => ({nome, ...c, escrita: false})));
+    return Object.freeze({executar, listar});
+  }
+
+  A.criarFerramentas = criarFerramentas;
+  A.normalizar = normalizar;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/comandos.js */
+/* ============================================================
+   ATLAS · Comandos offline (Fase 1)
+   Interpretador por regras: reconhece a intenção, extrai mês/data/valores
+   e escolhe UMA ferramenta de leitura. Não usa modelo de IA nem internet.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+
+  const MESES = ['janeiro','fevereiro','marco','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+  const MESES_TXT = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+  const normalizar = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const pad2 = n => String(n).padStart(2, '0');
+  const brl = c => new Intl.NumberFormat('pt-BR', {style: 'currency', currency: 'BRL'}).format(c / 100);
+  const dataBR = k => { const [a, m, d] = k.split('-'); return `${d}/${m}/${a}`; };
+
+  /** Mês citado no texto: {ano, mes (1–12)} ou null */
+  function extrairMes(t, hoje){
+    const ano = hoje.getFullYear(), mes = hoje.getMonth() + 1;
+    if(/\b(mes passado|ultimo mes)\b/.test(t)) return mes === 1 ? {ano: ano - 1, mes: 12} : {ano, mes: mes - 1};
+    if(/\b(proximo mes|mes que vem)\b/.test(t)) return mes === 12 ? {ano: ano + 1, mes: 1} : {ano, mes: mes + 1};
+    if(/\b(este|neste|esse|nesse|desse|deste) mes\b|\bmes atual\b/.test(t)) return {ano, mes};
+    const anoTxt = (t.match(/\b(20\d\d)\b/) || [])[1];
+    for(let i = 0; i < 12; i++){
+      const re = new RegExp(`\\b(${MESES[i]}|${MESES[i].slice(0, 3)})\\b`);
+      if(re.test(t)){
+        if(MESES[i].slice(0, 3) === 'mar' && !/\bmarco\b/.test(t) && !/\bmar\b/.test(t)) continue;
+        // sem ano explícito: o mês citado é o próximo a acontecer (ou o atual)
+        const a = anoTxt ? +anoTxt : (i + 1 < mes && /\b(vou|vai|projec|previs|ficar|sobrar|futuro)/.test(t) ? ano + 1 : ano);
+        return {ano: a, mes: i + 1};
+      }
+    }
+    return null;
+  }
+  /** Valor em reais citado (ex.: "500", "1.200,50", "R$ 80", "2 mil") → centavos */
+  function extrairValor(t){
+    // Fase 4.2: números de vezes, parcelas, dias, meses ou porcentagem não são valores em dinheiro ("parcelar em 3 vezes")
+    const re = /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?(?![\d.,]\d|\d)\s*(mil\b)?(?!\s*(?:x\b|vez|vezes|parcela|parcelas|dia|dias|mes|meses|ano|anos|%|por ?cento))/g;
+    let m;
+    while((m = re.exec(t))){
+      if(/\d$/.test(t.slice(0, m.index))) continue;
+      let v = Number(m[1].replace(/\./g, '')) * 100 + (m[2] ? Number(m[2].padEnd(2, '0')) : 0);
+      if(m[3]) v *= 1000;
+      if(v > 0) return v;
+    }
+    return null;
+  }
+
+  /**
+   * Interpreta o texto. Devolve {intencao, ferramenta, entrada} ou {intencao: 'ajuda'}.
+   * opcoes.hoje: data de hoje (Date local)
+   */
+  function interpretar(texto, opcoes = {}){
+    const hoje = opcoes.hoje || new Date();
+    const t = normalizar(texto || '');
+    if(!t) return {intencao: 'ajuda'};
+
+    // memória: "o que você sabe sobre mim?", "quais são meus projetos?" (só leitura da memória do ATLAS)
+    const catMem = (t.match(/\b(?:meus|minhas) (projetos|preferencias|prioridades|restricoes|decisoes)\b/) || [])[1];
+    if(catMem || /\b(o que|oque|tudo que|tudo o que) (voce |vc )?(ja )?(sabe|lembra|aprendeu|guardou|anotou|memorizou)\b|\bvoce (se )?lembra\b|\b(suas|minhas) memorias\b/.test(t)){
+      const mapa = {projetos: 'projeto', preferencias: 'preferencia', prioridades: 'prioridade', restricoes: 'restricao', decisoes: 'decisao'};
+      return {intencao: 'memoria', ferramenta: null, entrada: catMem ? {categoria: mapa[catMem]} : {}};
+    }
+
+    if(/\b(habito|habitos|sequencia|sequencias|streak|ofensiva)\b/.test(t))
+      return {intencao: 'habitos', ferramenta: 'consultar_habitos', entrada: {}};
+
+    if(/\bmetas?\b|\bobjetivos?\b/.test(t)){
+      const entrada = {situacao: /\bconcluid/.test(t) ? 'concluidas' : /\btodas\b/.test(t) ? 'todas' : 'andamento'};
+      const busca = (t.match(/\bmeta (?:de |do |da |dos |das )?([a-z0-9 ]{3,60}?)(?:\?|$| esta| ta | vai)/) || [])[1];
+      if(busca && !/^(minha|minhas|as|os|meu)$/.test(busca.trim())) entrada.busca = busca.trim();
+      return {intencao: 'metas', ferramenta: 'consultar_metas', entrada};
+    }
+
+    // "Quanto posso gastar se quiser guardar 500 até dezembro?" — antes da projeção, porque também tem "se eu"
+    if(/\b(posso|consigo|da pra|da para|pode) (gastar|torrar|usar)\b|\bmargem\b|\bquanto (ainda )?(sobra|da) pra gastar\b/.test(t)){
+      const entrada = {};
+      const ano = hoje.getFullYear();
+      if(/\b(fim|final) do ano\b/.test(t)) entrada.ate = `${ano}-12`;
+      else {
+        const m = extrairMes(t, hoje);
+        // sem ano escrito, um mês que já passou só pode ser o do ano que vem
+        if(m && !/\b20\d\d\b/.test(t) && m.ano * 12 + m.mes < ano * 12 + hoje.getMonth() + 1) m.ano += 1;
+        if(m) entrada.ate = `${m.ano}-${pad2(m.mes)}`;
+      }
+      if(/\b(economiz|guard|poup|junt|reserv)\w*|\b(sobrar|ficar com)\b/.test(t)){
+        const valor = extrairValor(t.replace(/\b20\d\d\b/g, ''));
+        if(valor) entrada.economizar_centavos = valor;
+      }
+      return {intencao: 'margem', ferramenta: 'margem_gasto', entrada};
+    }
+
+    const ehHipotese = /\bse eu\b|\bse (gastar|comprar|pagar|receber|ganhar)\b/.test(t);
+    if(ehHipotese || /\b(projec|projet|previs|prever|futuro|vou ficar|vai sobrar|vou terminar|fim do (mes|ano)|final do (mes|ano)|daqui a)/.test(t)){
+      const entrada = {};
+      const ano = hoje.getFullYear();
+      const dias = t.match(/\bdaqui a (\d{1,3}) dias?\b/);
+      if(/\b(fim|final) do ano\b/.test(t)) entrada.ate = `${ano}-12`;
+      else if(dias){ const d = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() + Number(dias[1])); entrada.ate = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+      else { const m = extrairMes(t, hoje); if(m) entrada.ate = `${m.ano}-${pad2(m.mes)}`; }
+      if(ehHipotese){
+        const valor = extrairValor(t.replace(/\bdaqui a \d+ dias?\b/, '').replace(/\b20\d\d\b/g, ''));
+        if(valor){
+          const tipo = /\b(receber|ganhar|entrar)\b/.test(t) ? 'e' : 's';
+          entrada.hipoteticos = [{tipo, valor_centavos: valor, data: `${ano}-${pad2(hoje.getMonth() + 1)}-${pad2(hoje.getDate())}`}];
+        }
+      }
+      return {intencao: 'projecao', ferramenta: 'projetar', entrada};
+    }
+
+    if(/\b(gastei|gasto|gastos|gastando|saida|saidas|despesa|despesas|paguei)\b/.test(t)){
+      const m = extrairMes(t, hoje) || {ano: hoje.getFullYear(), mes: hoje.getMonth() + 1};
+      return {intencao: 'gastos', ferramenta: 'resumo_mes', entrada: {ano: String(m.ano), mes: m.mes}};
+    }
+    if(/\b(recebi|entradas?|resumo|resultado|sobrou|sobra|balanco|como foi|como esta o mes)\b/.test(t)){
+      const m = extrairMes(t, hoje) || {ano: hoje.getFullYear(), mes: hoje.getMonth() + 1};
+      return {intencao: 'resumo', ferramenta: 'resumo_mes', entrada: {ano: String(m.ano), mes: m.mes}};
+    }
+    // "conta" e "tenho" sozinhos são ambíguos ("me conta uma piada", "tenho uma dúvida")
+    if(/\b(saldo|disponivel|dinheiro|caixa)\b|\b(na|minha|da) conta\b|\bquanto (eu )?tenho\b/.test(t))
+      return {intencao: 'saldo', ferramenta: 'consultar_saldo', entrada: {}};
+
+    return {intencao: 'ajuda'};
+  }
+
+  const AJUDA = 'Ainda não entendi essa pergunta. Por enquanto eu funciono sem internet, com regras simples, e só consulto ' +
+    'seus dados (não altero nada). Sei responder sobre saldo, gastos do mês, metas, hábitos, projeção do saldo e quanto dá para gastar ' +
+    'guardando um valor. Experimente: "Quanto tenho disponível?", "Quanto gastei neste mês?", "Como estão minhas metas?", ' +
+    '"Como está minha sequência de hábitos?", "Qual é minha projeção até o fim do ano?" ou "Quanto posso gastar se quiser economizar 300?".';
+
+  /** Monta a resposta em português a partir do resultado da ferramenta */
+  function responder(interpretacao, resultado){
+    if(interpretacao.intencao === 'ajuda') return AJUDA;
+    if(!resultado || !resultado.ok) return `Não consegui consultar isso: ${resultado && resultado.erro ? resultado.erro.mensagem : 'erro desconhecido'}.`;
+    const d = resultado.dados;
+    switch(interpretacao.intencao){
+      case 'saldo':
+        return `Seu saldo hoje (${dataBR(d.data)}) é ${brl(d.saldo_centavos)}. Situação: ${d.faixa.rotulo}.`;
+      case 'gastos': {
+        const mes = `${MESES_TXT[d.mes - 1]} de ${d.ano}`;
+        if(d.ate_hoje) return `Em ${mes}, até hoje, você gastou ${brl(d.ate_hoje.saida_total_centavos)} ` +
+          `(saídas ${brl(d.ate_hoje.saidas_centavos)} + diário ${brl(d.ate_hoje.diario_centavos)}). ` +
+          `No mês inteiro, contando o que já está previsto, a saída total é ${brl(d.saida_total_centavos)}.`;
+        return `Em ${mes}, a saída total foi ${brl(d.saida_total_centavos)} (saídas ${brl(d.saidas_centavos)} + diário ${brl(d.diario_centavos)}).`;
+      }
+      case 'resumo': {
+        const mes = `${MESES_TXT[d.mes - 1]} de ${d.ano}`;
+        return `Em ${mes}: entradas ${brl(d.entradas_centavos)}, saída total ${brl(d.saida_total_centavos)}, resultado ${brl(d.resultado_centavos)}. ` +
+          `Saldo no fim do mês: ${brl(d.saldo_fim_centavos)}.` + (d.dias_no_vermelho ? ` ${d.dias_no_vermelho} dia(s) no vermelho.` : '');
+      }
+      case 'metas': {
+        if(!d.total) return d.situacao === 'concluidas' ? 'Você ainda não tem metas concluídas.' : 'Você não tem metas em andamento.';
+        const prazo = m => ({sem_prazo: 'sem prazo', concluida: 'concluída', atrasada: `atrasada ${-m.dias_para_prazo} dia(s)`,
+          vence_hoje: 'vence hoje', proxima: `faltam ${m.dias_para_prazo} dia(s)`, no_prazo: m.prazo ? `prazo em ${dataBR(m.prazo)}` : 'sem prazo'})[m.situacao_prazo];
+        const linha = m => `“${m.titulo}”: ${m.progresso}%` + (m.etapas_total ? ` (${m.etapas_feitas} de ${m.etapas_total} etapas)` : '') + `, ${prazo(m)}`;
+        if(d.total === 1) return `Meta ${linha(d.metas[0])}.`;
+        return `Você tem ${d.total} metas${d.situacao === 'andamento' ? ' em andamento' : d.situacao === 'concluidas' ? ' concluídas' : ''}: ` +
+          d.metas.slice(0, 3).map(linha).join('; ') + (d.total > 3 ? `; e mais ${d.total - 3}.` : '.');
+      }
+      case 'habitos': {
+        if(!d.total) return 'Você ainda não tem hábitos cadastrados.';
+        return `Hoje: ${d.feitos_hoje} de ${d.total} hábito(s) feitos. Sequências: ` +
+          d.habitos.map(h => `${h.nome} ${h.sequencia} dia(s)${h.feito_hoje ? ' ✓' : ''}`).join(', ') + '.';
+      }
+      case 'projecao': {
+        let r = `Projeção até ${dataBR(d.ate)}: saldo final ${brl(d.saldo_final_centavos)} (${d.faixa_final.rotulo}). ` +
+          `Menor saldo no período: ${brl(d.menor_saldo.centavos)} em ${dataBR(d.menor_saldo.data)}.`;
+        r += d.primeiro_dia_negativo ? ` Atenção: fica no vermelho a partir de ${dataBR(d.primeiro_dia_negativo)} (${d.dias_negativos} dia(s)).` : ' Não fica no vermelho no período.';
+        if(d.hipoteticos_aplicados) r += ` Esse valor hipotético muda o saldo final em ${brl(d.impacto_centavos)} (nada foi gravado).`;
+        if(d.reinicia_em_janeiro.length) r += ` Obs.: em ${d.reinicia_em_janeiro.join(', ')} o saldo recomeça do zero em janeiro, como na planilha.`;
+        return r;
+      }
+      case 'margem': {
+        const quando = dataBR(d.ate);
+        const guardar = d.economizar_centavos ? `guardar ${brl(d.economizar_centavos)} em ${quando}` : `chegar a ${quando} sem ficar no vermelho`;
+        const base = `Sem gastos extras, o saldo previsto em ${quando} é ${brl(d.saldo_final_centavos)}; o menor saldo no caminho é ${brl(d.menor_saldo.centavos)} em ${dataBR(d.menor_saldo.data)}.`;
+        if(!d.limite_centavos){
+          const pq = d.motivo === 'fica_no_vermelho' ? `o saldo já fica no vermelho em ${dataBR(d.menor_saldo.data)}` : `o saldo previsto não chega a esse valor`;
+          return `Para ${guardar}, não sobra margem para gastos extras: ${pq}. ${base}`;
+        }
+        let r = `Para ${guardar}, você pode gastar até ${brl(d.limite_centavos)} a mais a partir de hoje. ${base}`;
+        if(d.motivo === 'menor_saldo_do_periodo') r += ' O limite vem do menor saldo do período, para você não ficar no vermelho antes.';
+        return r + ' Considerei os lançamentos e o gasto diário já previstos; nada foi gravado.';
+      }
+    }
+    return AJUDA;
+  }
+
+  A.interpretar = interpretar;
+  A.responder = responder;
+  A.extrairValor = extrairValor;
+  A.extrairMes = extrairMes;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/core.js */
+/* ============================================================
+   ATLAS CORE: orquestrador único, somente leitura e offline.
+   perguntar(texto):
+     1. memória (opcional) aprende com as frases afirmativas, por regras fixas;
+     2. o resto do texto vai para o interpretador → UMA ferramenta de leitura → resposta;
+     3. memórias pertinentes à pergunta (no máximo 2) são citadas como "Lembrado".
+   Não há IA externa, voz, notificações nem ferramentas de escrita de dados financeiros.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+
+  /**
+   * opcoes.dados        planilha (ou estrutura vazia)
+   * opcoes.obterEstado  função que devolve o estado atual (só leitura)
+   * opcoes.memoria      (opcional) Atlas.criarMemoria(...)
+   * opcoes.hoje         (opcional) data de hoje, para testes
+   */
+  function criar(opcoes){
+    const ferramentas = A.criarFerramentas(opcoes);
+    const memoria = opcoes.memoria || null;
+    const hojeF = opcoes.hoje || raiz.Nucleo.datas.hoje;
+    /** opcoesPergunta.aprender = false: só responde (usado ao reabrir conversas antigas, para não aprender de novo) */
+    function perguntar(texto, opcoesPergunta = {}){
+      const aprender = opcoesPergunta.aprender !== false;
+      const ap = memoria && aprender ? memoria.aprender(texto) : null;
+      const pergunta = ap ? ap.perguntas : (memoria && A.memoriaRegras ? A.memoriaRegras.analisar(texto, {hoje: hojeF()}).perguntas : texto);
+      const interpretacao = A.interpretar(pergunta, {hoje: hojeF()});
+      let resultado = null, resposta, usadas = [];
+      if(!aprender && memoria && !pergunta.trim() && String(texto).trim()){
+        resposta = '(Nesta mensagem você me passou uma informação; ela já foi tratada na memória.)';
+        interpretacao.intencao = 'aprendizado';
+      } else if(interpretacao.intencao === 'memoria'){
+        resposta = memoria ? A.memoriaTextos.textoConsulta(memoria.consultar(interpretacao.entrada, aprender), interpretacao.entrada.categoria)
+          : 'A memória não está disponível neste aparelho.';
+      } else if(interpretacao.intencao === 'ajuda' && ap && (ap.resultados.length || ((ap.desativado || ap.carregando) && ap.detectadas))){
+        resposta = A.memoriaTextos.textoAprendizado(ap);     // a mensagem só trazia informações, sem pergunta
+        interpretacao.intencao = 'aprendizado';
+      } else {
+        resultado = interpretacao.ferramenta ? ferramentas.executar(interpretacao.ferramenta, interpretacao.entrada) : null;
+        resposta = A.responder(interpretacao, resultado);
+        if(memoria && interpretacao.ferramenta && resultado && resultado.ok){
+          usadas = memoria.relevantes(pergunta, interpretacao.intencao, 2, aprender);   // reabrir conversa não conta como uso
+          resposta += A.memoriaTextos.textoLembrado(usadas);
+        }
+        if(ap && ap.resultados.length) resposta = A.memoriaTextos.textoAprendizado(ap) + '\n\n' + resposta;
+      }
+      const aprendidas = ap ? ap.resultados.filter(r => r.memoria && ['nova', 'atualizada', 'conflito'].includes(r.acao))
+        .map(r => ({id: r.memoria.id, conteudo: r.memoria.conteudo, acao: r.acao, sensivel: !!r.memoria.sensivel})) : [];
+      // mensagens com credenciais ou dados sensíveis não devem ir para o histórico de conversas
+      const reservada = !!ap && ap.resultados.some(r => (r.acao === 'bloqueada' && r.motivo === 'credencial') || r.acao === 'sensivel_ignorada' || (r.memoria && r.memoria.sensivel));
+      return Object.freeze({texto: resposta, intencao: interpretacao.intencao,
+        ferramenta: interpretacao.ferramenta || null, entrada: interpretacao.entrada || null, resultado,
+        memoria: Object.freeze({aprendidas, usadas: usadas.map(m => m.id), naoGuardarNoHistorico: reservada})});
+    }
+    return Object.freeze({perguntar, memoria, ferramentas: Object.freeze({listar: ferramentas.listar, executar: ferramentas.executar})});
+  }
+
+  A.criar = criar;
+  A.versao = 'fase-3';
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/historico.js */
+/* ============================================================
+   ATLAS · Histórico de conversas (Fase 2)
+   - Fica numa chave PRÓPRIA do armazenamento local (atlas_conversas_v1),
+     separada dos registros financeiros, metas e hábitos.
+   - Guarda SÓ as perguntas (texto digitado), a intenção reconhecida e a hora.
+     As respostas NÃO são guardadas: elas contêm saldos e valores, e são
+     recalculadas na hora quando uma conversa antiga é reaberta.
+   - Não lê nem escreve nenhuma outra chave.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+
+  const CHAVE = 'atlas_conversas_v1';
+  const MAX_TEXTO = 200;
+
+  /**
+   * opcoes.armazenamento  objeto com getItem/setItem/removeItem (padrão: localStorage; sem ele, fica só na memória)
+   * opcoes.agora          (opcional) função que devolve o horário em ms, para testes
+   * opcoes.maxConversas   padrão 30 · opcoes.maxPerguntas padrão 50 por conversa
+   */
+  function criarHistorico(opcoes = {}){
+    const agora = opcoes.agora || (() => Date.now());
+    const maxConversas = opcoes.maxConversas || 30, maxPerguntas = opcoes.maxPerguntas || 50;
+    let arm = opcoes.armazenamento;
+    if(arm === undefined){ try{ arm = raiz.localStorage; }catch(e){ arm = null; } }
+    let memoria = null;   // usado se o armazenamento falhar (modo privado, cota cheia)
+
+    const vazio = () => ({versao: 1, atual: null, conversas: []});
+    function valido(d){
+      return d && d.versao === 1 && Array.isArray(d.conversas) && d.conversas.every(c =>
+        c && typeof c.id === 'string' && Array.isArray(c.perguntas) && c.perguntas.every(p => p && typeof p.texto === 'string'));
+    }
+    function ler(){
+      if(memoria) return JSON.parse(JSON.stringify(memoria));
+      try{
+        const bruto = arm && arm.getItem(CHAVE);
+        const d = bruto ? JSON.parse(bruto) : null;
+        return valido(d) ? d : vazio();
+      }catch(e){ return vazio(); }
+    }
+    function gravar(d){
+      try{ if(!arm) throw new Error('sem armazenamento'); arm.setItem(CHAVE, JSON.stringify(d)); memoria = null; }
+      catch(e){ memoria = JSON.parse(JSON.stringify(d)); }
+    }
+    let seq = 0;
+    const novoId = () => 'c' + agora().toString(36) + (seq++).toString(36);
+    const resumo = c => ({id: c.id, titulo: c.perguntas.length ? c.perguntas[0].texto.slice(0, 60) : 'Conversa nova',
+      criada: c.criada, atualizada: c.atualizada, total: c.perguntas.length});
+
+    return Object.freeze({
+      chave: CHAVE,
+      /** Conversas da mais recente para a mais antiga (só título e contagem) */
+      listar(){ return ler().conversas.slice().sort((a, b) => b.atualizada - a.atualizada).map(resumo); },
+      /** Uma conversa completa (perguntas) ou null */
+      obter(id){ const c = ler().conversas.find(x => x.id === id); return c ? JSON.parse(JSON.stringify(c)) : null; },
+      /** Id da conversa aberta (null = conversa nova ainda sem perguntas) */
+      atual(){ const d = ler(); return d.conversas.some(c => c.id === d.atual) ? d.atual : null; },
+      /** Guarda uma pergunta na conversa aberta (cria a conversa se for a primeira). Respostas não são guardadas. */
+      registrar(texto, intencao){
+        texto = String(texto || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXTO);
+        if(!texto) return null;
+        const d = ler(), t = agora();
+        let c = d.conversas.find(x => x.id === d.atual);
+        if(!c){ c = {id: novoId(), criada: t, atualizada: t, perguntas: []}; d.conversas.push(c); d.atual = c.id; }
+        c.perguntas.push({texto, intencao: typeof intencao === 'string' ? intencao.slice(0, 20) : null, em: t});
+        if(c.perguntas.length > maxPerguntas) c.perguntas.splice(0, c.perguntas.length - maxPerguntas);
+        c.atualizada = t;
+        if(d.conversas.length > maxConversas){
+          d.conversas.sort((a, b) => b.atualizada - a.atualizada);
+          d.conversas.length = maxConversas;
+        }
+        gravar(d);
+        return c.id;
+      },
+      /** Começa uma conversa nova (a anterior continua no histórico) */
+      nova(){ const d = ler(); d.atual = null; gravar(d); },
+      /** Reabre uma conversa antiga */
+      abrir(id){ const d = ler(); if(!d.conversas.some(c => c.id === id)) return false; d.atual = id; gravar(d); return true; },
+      /** Apaga todo o histórico do ATLAS (só esta chave) */
+      limpar(){ memoria = null; try{ arm && arm.removeItem(CHAVE); }catch(e){} }
+    });
+  }
+
+  A.criarHistorico = criarHistorico;
+  A.CHAVE_HISTORICO = CHAVE;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/memoria-regras.js */
+/* ============================================================
+   ATLAS · Regras de aprendizado da memória (Fase 3)
+   Extração DETERMINÍSTICA (regras fixas, sem modelo de IA):
+   - só aprende com frases afirmativas na 1ª pessoa ("prefiro…", "meu objetivo é…");
+     perguntas nunca viram memória;
+   - guarda um resumo curto e estruturado, nunca a mensagem inteira;
+   - bloqueia sempre: senhas, tokens, credenciais e números longos;
+   - bloqueia valores e movimentações financeiras (ficam só nos registros);
+   - informação sensível (saúde, religião, política, sexualidade, documentos)
+     só é guardada com pedido explícito ("lembre que…").
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+
+  const MARCAS = /[̀-ͯ]/g;
+  /** Normaliza mantendo o MESMO comprimento do texto original (para recortar o original pelos índices) */
+  function alinhar(s){
+    let out = '';
+    for(const c of s.split('')){ const n = c.normalize('NFD').replace(MARCAS, '').toLowerCase(); out += n.length ? n[0] : ' '; }
+    return out;
+  }
+  const normalizar = s => alinhar(String(s)).replace(/\s+/g, ' ').trim();
+
+  const PARADAS = new Set(('a o as os um uma uns umas de da do das dos em na no nas nos por para pra pro com sem que e ou mas se ' +
+    'eu me meu minha meus minhas voce seu sua ele ela isso isto esse essa este esta ao aos mais muito pouco ja nao sim tem ter ' +
+    'sou estou esta estao sao vou vai fico fica posso quiser como quando onde qual quais quanto ate sobre entre todo toda todos ' +
+    'todas cada').split(' '));
+  /** Palavras-chave de um texto (radical de 6 letras), usadas para duplicação e relevância */
+  function palavras(s){
+    return [...new Set(normalizar(s).replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(p => p.length >= 3 && !PARADAS.has(p)).map(p => p.slice(0, 6)))];
+  }
+  function semelhanca(a, b){
+    const x = new Set(palavras(a)), y = new Set(palavras(b));
+    if(!x.size || !y.size) return 0;
+    let comum = 0; x.forEach(p => { if(y.has(p)) comum++; });
+    return comum / (x.size + y.size - comum);
+  }
+
+  /* ---------- Bloqueios e sensibilidade (sobre o texto normalizado) ---------- */
+  const CREDENCIAL = /\b(senhas?|password|passcode|tokens?|api ?key|chave (de |da )?api|secret|pin|cvv|codigo de (verificacao|seguranca|acesso)|login e senha|usuario e senha)\b|\b(sk|pk|ghp|xox[bp])[-_][a-z0-9]{6,}|\d{6,}|\b(?=[a-z0-9_-]*\d)(?=[a-z0-9_-]*[a-z])[a-z0-9_-]{20,}\b/;
+  const FINANCEIRO = /r\$|\b\d[\d.,]*\s*(reais|real|mil|k|conto|contos)\b|\b(saldo|gastei|recebi|paguei|transferi|depositei|saquei|lancamentos?|lancei|extrato|pix de)\b/;
+  const SENSIVEL = [
+    ['saude', /\b(doencas?|diabet\w*|depress\w*|ansiedade|remedios?|medicament\w*|tratamento|diagnostic\w*|gravid\w*|hiv|cancer|terapia|psiquiatr\w*|psicolog\w*|alergi\w*|alergico|alergica|cirurgia|transtorno|tdah|autis\w*)\b/],
+    ['religiao', /\b(religiao|religios\w*|igreja|evangelic\w*|catolic\w*|espirita|umbanda|candomble|ateu|ateia)\b/],
+    ['politica', /\b(partido|eleicao|voto em|votei|politic\w*)\b/],
+    ['sexualidade', /\b(gay|lesbica|bissexual|homossexual|heterossexual|transgener\w*|orientacao sexual)\b/],
+    ['documentos', /\b(cpf|rg|passaporte|cnh|identidade)\b/]
+  ];
+
+  /* ---------- Marcadores ---------- */
+  const EXPLICITO = /^(atlas,? )?(lembr[ae](-se)? (de )?que|lembr[ae] disso:?|anot[ae] (ai )?que|anot[ae]:|guard[ae] (isso:?|que)|grav[ae] que|memoriz[ae] que|fique sabendo que|saiba que)\s*/;
+  const CORRECAO = /^(na verdade|corrigindo|correcao:?|mudei de ideia|pensando melhor|me enganei|errei),?\s*/;
+  const PREAMBULO = /^(atlas|olha|entao|bom|ah|ei|oi|ola|e|alias|tipo|so (pra|para) (voce|vc) saber|pra (voce|vc) saber),?\s+/;
+  const TEMPO_INICIO = /^(hoje|amanha|(esta|essa|nesta|nessa) semana|(este|esse|neste|nesse) mes|por enquanto|no momento|por agora|ultimamente|esses dias|estes dias),?\s+/;
+  const HIPOTESE =/\b(talvez|acho que|pode ser que|provavelmente|possivelmente|estou pensando em|to pensando em|penso em|quem sabe|estou considerando|ainda nao sei se)\b/;
+  const PERGUNTA = /^(quanto|quantos|quantas|qual|quais|como|quando|onde|o que|oque|por que|porque|sera|voce|vc|me (diz|diga|mostra|mostre|fala|conta)|pode|consegue|e se)\b/;
+  const QUERO_NAO = /^(quero|gostaria de|queria) (saber|ver|consultar|entender|perguntar|falar|conversar|que (voce|vc))\b/;
+
+  /* ---------- Regras: frase afirmativa → memória estruturada ----------
+     re: casa no início da frase (normalizada) e captura o objeto em (?<x>…).
+     chave: assuntos que só admitem UM valor (para detectar contradições). */
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const REGRAS = [
+    // restrições
+    {re: /^nao posso (?<x>.+)/d, cat: 'restricao', modelo: x => `Não pode ${x}`},
+    {re: /^nao consigo (?<x>.+)/d, cat: 'restricao', modelo: x => `Não consegue ${x}`},
+    {re: /^nao devo (?<x>.+)/d, cat: 'restricao', modelo: x => `Não deve ${x}`},
+    {re: /^nao (como|bebo|tomo) (?<x>.+)/d, cat: 'restricao', modelo: (x, n) => `Não ${({como: 'come', bebo: 'bebe', tomo: 'toma'})[n.split(' ')[1]]} ${x}`},
+    {re: /^(sou alergic[oa] a|tenho alergia a) (?<x>.+)/d, cat: 'restricao', modelo: x => `Tem alergia a ${x}`},
+    {re: /^evito (?<x>.+)/d, cat: 'restricao', modelo: x => `Evita ${x}`},
+    {re: /^nunca (?<x>.+)/d, cat: 'restricao', modelo: x => `Restrição: nunca ${x}`},
+    // preferências (gostar/adorar sem repetição = opinião isolada → fica "a confirmar")
+    {re: /^nao gosto (de |do |da |dos |das )?(?<x>.+)/d, cat: 'preferencia', modelo: x => `Não gosta de ${x}`, opiniao: true, pol: -1, chave: x => 'gosto:' + x},
+    {re: /^odeio (?<x>.+)/d, cat: 'preferencia', modelo: x => `Não gosta de ${x}`, opiniao: true, pol: -1, chave: x => 'gosto:' + x},
+    {re: /^gosto (muito )?(de |do |da |dos |das )?(?<x>.+)/d, cat: 'preferencia', modelo: x => `Gosta de ${x}`, opiniao: true, pol: 1, chave: x => 'gosto:' + x},
+    {re: /^(adoro|amo) (?<x>.+)/d, cat: 'preferencia', modelo: x => `Gosta muito de ${x}`, opiniao: true, pol: 1, chave: x => 'gosto:' + x},
+    {re: /^prefiro (?<x>.+)/d, cat: 'preferencia', modelo: x => `Prefere ${x}`},
+    {re: /^(minha preferencia e|minha preferencia eh) (?<x>.+)/d, cat: 'preferencia', modelo: x => `Prefere ${x}`},
+    // prioridades
+    {re: /^(a )?minha prioridade( principal| agora| numero um| hoje)? (e|eh) (?<x>.+)/d, cat: 'prioridade', modelo: x => `Prioridade: ${x}`, chave: () => 'prioridade_principal'},
+    {re: /^o (mais importante|que mais importa)( pra mim| para mim)?( agora)? (e|eh) (?<x>.+)/d, cat: 'prioridade', modelo: x => `Prioridade: ${x}`, chave: () => 'prioridade_principal'},
+    // objetivos
+    {re: /^(o )?meu (objetivo|foco) principal (e|eh) (?<x>.+)/d, cat: 'objetivo', modelo: x => `Objetivo principal: ${x}`, chave: () => 'objetivo_principal'},
+    {re: /^(o )?meu (objetivo|sonho|plano) (e|eh) (?<x>.+)/d, cat: 'objetivo', modelo: x => `Objetivo: ${x}`},
+    {re: /^(a )?minha meta (e|eh) (?<x>.+)/d, cat: 'objetivo', modelo: x => `Objetivo: ${x}`},
+    {re: /^(quero|queria|queira|pretendo|planejo) (?<x>.+)/d, cat: 'objetivo', modelo: (x, n) => `${({quero: 'Quer', queria: 'Quer', queira: 'Quer', pretendo: 'Pretende', planejo: 'Planeja'})[n.split(' ')[0]]} ${x}`},
+    // projetos
+    {re: /^(estou|to|tou) (trabalhando|desenvolvendo|construindo|criando|montando|fazendo) (em |no |na |num |numa |um |uma )?(projeto )?(?<x>.+)/d, cat: 'projeto', modelo: x => `Projeto: ${x}`},
+    {re: /^(o )?meu projeto (e|eh|se chama|atual e) (?<x>.+)/d, cat: 'projeto', modelo: x => `Projeto: ${x}`},
+    {re: /^(tenho|comecei) um projeto (de |sobre |chamado )?(?<x>.+)/d, cat: 'projeto', modelo: x => `Projeto: ${x}`},
+    // decisões
+    {re: /^vou parar de (?<x>.+)/d, cat: 'decisao', modelo: x => `Decidiu parar de ${x}`},
+    {re: /^(decidi|resolvi|escolhi|optei por) (?<x>.+)/d, cat: 'decisao', modelo: (x, n) => `${({decidi: 'Decidiu', resolvi: 'Resolveu', escolhi: 'Escolheu', optei: 'Optou por'})[n.split(' ')[0]]} ${x}`},
+    // hábitos e padrões
+    {re: /^costumo (?<x>.+)/d, cat: 'habito', modelo: x => `Costuma ${x}`},
+    {re: /^(?<x>(geralmente|normalmente|sempre|todo dia|todos os dias|toda (semana|manha|noite)|todas as (manhas|noites|semanas)) .+)/d, cat: 'habito', modelo: x => `Hábito: ${x}`},
+    // contexto
+    {re: /^trabalho como (?<x>.+)/d, cat: 'contexto', modelo: x => `Trabalha como ${x}`, chave: () => 'trabalho'},
+    {re: /^trabalho (?<x>(em|na|no|numa|num|com) .+)/d, cat: 'contexto', modelo: x => `Trabalha ${x}`, chave: () => 'trabalho'},
+    {re: /^moro (?<x>(em|na|no|numa|num|perto|sozinh[oa]|com) .*)/d, cat: 'contexto', modelo: x => `Mora ${x}`, chave: () => 'moradia'},
+    {re: /^(estudo|faco faculdade de|faco curso de) (?<x>.+)/d, cat: 'contexto', modelo: (x, n) => `${n.startsWith('estudo') ? 'Estuda' : n.startsWith('faco faculdade') ? 'Faz faculdade de' : 'Faz curso de'} ${x}`},
+    {re: /^tenho (?<x>\d{1,3} (anos|filhos?|filhas?|irmaos?|irmas?|cachorros?|gatos?))\b/d, cat: 'contexto', modelo: x => `Tem ${x}`, chave: (x, n) => n.includes('anos') ? 'idade' : null},
+    {re: /^sou (?<x>.+)/d, cat: 'contexto', modelo: x => `É ${x}`, opiniao: true}
+  ];
+  const GENERICA = {re: /^(?<x>.+)/d, cat: 'contexto', modelo: x => x};
+  const CATEGORIAS = ['preferencia', 'objetivo', 'projeto', 'decisao', 'habito', 'contexto', 'restricao', 'prioridade'];
+
+  /* ---------- Validade de informações temporárias ---------- */
+  const pad = n => String(n).padStart(2, '0');
+  const dia = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  function validade(n, hoje){
+    const mais = k => new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() + k);
+    if(/\b(hoje|agora a noite|hoje a noite)\b/.test(n)) return dia(hoje);
+    if(/\bamanha\b/.test(n)) return dia(mais(1));
+    if(/\b(esta|essa|nesta|nessa) semana\b/.test(n)) return dia(mais(7));
+    if(/\b(este|esse|neste|nesse) mes\b/.test(n)) return dia(new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0));
+    if(/\b(por enquanto|no momento|temporariamente|por agora|por uns dias|esses dias|estes dias|ultimamente)\b/.test(n)) return dia(mais(30));
+    return null;
+  }
+
+  /** Recorta o objeto capturado: sem pontuação final, sem justificativas longas, no máximo ~100 caracteres */
+  function limparObjeto(o){
+    let x = o.replace(/\s+/g, ' ').trim();
+    const n = alinhar(x);
+    const corte = n.search(/,| porque | pois | mas | so que | entao /);
+    if(corte > 3) x = x.slice(0, corte);
+    x = x.replace(/[\s.,;:!…-]+$/, '').trim();
+    if(x.length > 100){ x = x.slice(0, 100); x = x.slice(0, x.lastIndexOf(' ') > 60 ? x.lastIndexOf(' ') : 100) + '…'; }
+    return x;
+  }
+
+  /** Divide em frases, guardando o texto original de cada uma */
+  function frases(texto){
+    const out = [];
+    // pontuação só separa frases quando vem antes de espaço ou do fim ("1.000,50" continua inteiro)
+    const re = /[^.!?;\n]+(?:[.!?;](?![\s]|$)[^.!?;\n]*)*[.!?;]*/g; let m;
+    while((m = re.exec(texto))){ const f = m[0].trim(); if(f) out.push(f); }
+    return out;
+  }
+
+  /**
+   * Analisa um texto e devolve o que poderia virar memória (não grava nada).
+   * Retorno: {itens:[...], perguntas:'texto que sobra para o interpretador'}
+   * item: {acao:'aprender'|'bloqueada'|'sensivel', categoria, conteudo, chave, polaridade, tipo:'fato'|'hipotese',
+   *        opiniao, explicito, correcao, validoAte, sensivel, regra, motivo, frase}
+   */
+  function analisar(texto, opcoes = {}){
+    const hoje = opcoes.hoje || new Date();
+    const itens = [], sobra = [];
+    for(const original of frases(String(texto || ''))){
+      const ehPergunta = /\?\s*$/.test(original);
+      let o = original.replace(/[\s.!?;]+$/, '');
+      let n = alinhar(o);
+      // tira preâmbulos e marcadores, mantendo o original alinhado
+      let explicito = false, correcao = false, mudou = true;
+      const tirar = re => { const m = n.match(re); if(!m) return false; o = o.slice(m[0].length); n = n.slice(m[0].length); return true; };
+      while(mudou){
+        mudou = false;
+        const ini = n.match(/^\s+/); if(ini){ o = o.slice(ini[0].length); n = n.slice(ini[0].length); }
+        if(tirar(EXPLICITO)){ explicito = true; mudou = true; }
+        if(tirar(CORRECAO)){ correcao = true; mudou = true; }
+        if(tirar(PREAMBULO)) mudou = true;
+        if(tirar(TEMPO_INICIO)) mudou = true;   // "esta semana estou…": o tempo vira validade, não conteúdo
+      }
+      const hipotese = HIPOTESE.test(n);
+      if(hipotese){ tirar(/^(talvez|acho que|pode ser que|provavelmente|possivelmente|quem sabe|ainda nao sei se),?\s+/); tirar(/^(estou|to) (pensando em|considerando)\s+/) && (n = 'quero ' + n, o = 'quero ' + o); }
+      tirar(/^eu\s+/);
+      if(ehPergunta || PERGUNTA.test(n) || QUERO_NAO.test(n)){ sobra.push(original); continue; }
+
+      let achou = null;
+      for(const r of REGRAS){ const m = r.re.exec(n); if(m){ achou = {r, m}; break; } }
+      // pedido explícito ("lembre que o João é meu sócio") sem regra própria: guarda como contexto, com as palavras da pessoa
+      if(!achou && explicito && n.length >= 3) achou = {r: GENERICA, m: GENERICA.re.exec(n)};
+      const nFrase = alinhar(original);
+      if(CREDENCIAL.test(nFrase) && (achou || /^(minha|meu|a minha|o meu) /.test(n))){ itens.push({acao: 'bloqueada', motivo: 'credencial', frase: original}); continue; }
+      if(!achou){ sobra.push(original); continue; }
+      if(FINANCEIRO.test(nFrase)){ itens.push({acao: 'bloqueada', motivo: 'financeiro', frase: original}); continue; }
+
+      const {r, m} = achou;
+      const [ini, fim] = m.indices.groups.x;
+      let objeto = limparObjeto(o.slice(ini, fim));
+      if(r.cat === 'projeto') objeto = objeto.replace(/^(um|uma|o|a)\s+/i, '');
+      if(objeto.length < 2){ sobra.push(original); continue; }
+      const objNorm = normalizar(objeto);
+      const sens = SENSIVEL.find(([, re]) => re.test(nFrase));
+      const item = {
+        acao: sens && !explicito ? 'sensivel' : 'aprender',
+        categoria: r.cat, conteudo: cap(r.modelo(objeto, n)), chave: r.chave ? r.chave(objNorm, n) : null,
+        polaridade: r.pol || 0, tipo: hipotese ? 'hipotese' : 'fato', opiniao: !!r.opiniao && !explicito,
+        explicito, correcao, validoAte: validade(nFrase, hoje), sensivel: sens ? sens[0] : null,
+        regra: r.re.source.slice(1, 30), frase: original
+      };
+      itens.push(item);
+    }
+    return {itens, perguntas: sobra.join(' ')};
+  }
+
+  A.memoriaRegras = Object.freeze({analisar, palavras, semelhanca, normalizar, CATEGORIAS});
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/memoria.js */
+/* ============================================================
+   ATLAS · Memória (Fase 3)
+   - Banco PRÓPRIO no IndexedDB ("atlas_memoria"), separado dos registros
+     financeiros (que continuam no localStorage do painel). Não lê nem
+     escreve nenhum dado financeiro.
+   - IndexedDB NÃO é criptografado: quem tiver acesso a este navegador,
+     neste aparelho, consegue ler a memória.
+   - Nada é enviado para fora do aparelho.
+   - Trabalha com uma cópia em memória (resposta imediata) e grava cada
+     alteração no IndexedDB em segundo plano.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+  const R = () => A.memoriaRegras;
+
+  const ROTULOS = {preferencia: 'Preferência', objetivo: 'Objetivo', projeto: 'Projeto', decisao: 'Decisão', habito: 'Hábito',
+    contexto: 'Contexto', restricao: 'Restrição', prioridade: 'Prioridade'};
+  const nivel = c => c >= 0.75 ? 'alta' : c >= 0.5 ? 'media' : 'baixa';
+  const copia = o => JSON.parse(JSON.stringify(o));
+  const pad = n => String(n).padStart(2, '0');
+  const diaTxt = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  /* ---------------- Armazenamentos ---------------- */
+  /** IndexedDB: banco "atlas_memoria" com as tabelas "memorias" e "config" */
+  function armazenamentoIndexedDB(nome = 'atlas_memoria'){
+    let conexao = null;
+    const abrir = () => conexao || (conexao = new Promise((ok, falha) => {
+      let idb; try{ idb = raiz.indexedDB; }catch(e){ idb = null; }
+      if(!idb) return falha(new Error('IndexedDB indisponível'));
+      const r = idb.open(nome, 1);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        if(!db.objectStoreNames.contains('memorias')) db.createObjectStore('memorias', {keyPath: 'id'});
+        if(!db.objectStoreNames.contains('config')) db.createObjectStore('config', {keyPath: 'chave'});
+      };
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => falha(r.error);
+      r.onblocked = () => falha(new Error('IndexedDB bloqueado'));
+    }));
+    const transacao = (tabelas, modo, fazer) => abrir().then(db => new Promise((ok, falha) => {
+      const t = db.transaction(tabelas, modo); const pedidos = fazer(t);
+      t.oncomplete = () => ok(pedidos);
+      t.onerror = () => falha(t.error); t.onabort = () => falha(t.error || new Error('transação abortada'));
+    }));
+    return Object.freeze({
+      tipo: 'indexeddb',
+      carregarTudo: () => transacao(['memorias', 'config'], 'readonly', t => [t.objectStore('memorias').getAll(), t.objectStore('config').getAll()])
+        .then(([m, c]) => ({memorias: m.result || [], config: Object.fromEntries((c.result || []).map(x => [x.chave, x.valor]))})),
+      salvar: m => transacao(['memorias'], 'readwrite', t => t.objectStore('memorias').put(m)).then(() => true),
+      apagar: id => transacao(['memorias'], 'readwrite', t => t.objectStore('memorias').delete(id)).then(() => true),
+      salvarConfig: (chave, valor) => transacao(['config'], 'readwrite', t => t.objectStore('config').put({chave, valor})).then(() => true),
+      limpar: () => transacao(['memorias', 'config'], 'readwrite', t => { t.objectStore('memorias').clear(); t.objectStore('config').clear(); }).then(() => true)
+    });
+  }
+  /** Só na memória do programa (testes, ou quando o IndexedDB não está disponível) */
+  function armazenamentoTemporario(inicial = {}){
+    const dados = {memorias: new Map((inicial.memorias || []).map(m => [m.id, copia(m)])), config: Object.assign({}, inicial.config)};
+    return Object.freeze({
+      tipo: 'temporario', dados,
+      carregarTudo: async () => ({memorias: [...dados.memorias.values()].map(copia), config: Object.assign({}, dados.config)}),
+      salvar: async m => { dados.memorias.set(m.id, copia(m)); return true; },
+      apagar: async id => { dados.memorias.delete(id); return true; },
+      salvarConfig: async (k, v) => { dados.config[k] = v; return true; },
+      limpar: async () => { dados.memorias.clear(); for(const k of Object.keys(dados.config)) delete dados.config[k]; return true; }
+    });
+  }
+
+  /* ---------------- Memória ---------------- */
+  /**
+   * opcoes.armazenamento  armazenamentoIndexedDB() (padrão) ou armazenamentoTemporario()
+   * opcoes.agora / opcoes.hoje  (testes)
+   */
+  function criarMemoria(opcoes = {}){
+    let arm = opcoes.armazenamento || armazenamentoIndexedDB();
+    const agora = opcoes.agora || (() => Date.now());
+    const hojeF = opcoes.hoje || (() => new Date());
+    const itens = new Map();
+    const config = {aprendizado: true};
+    let carregada = false, persistente = true, erroGravacao = null, seq = 0;
+    let fila = Promise.resolve();
+    const ouvintes = new Set();
+
+    const avisar = () => ouvintes.forEach(f => { try{ f(); }catch(e){} });
+    const gravar = acao => { fila = fila.then(acao).catch(e => { erroGravacao = String(e && e.message || e); }); avisar(); return fila; };
+    const salvar = m => gravar(() => arm.salvar(copia(m)));
+
+    const pronto = Promise.resolve().then(() => arm.carregarTudo()).then(d => {
+      for(const m of d.memorias) if(m && m.id && !itens.has(m.id)) itens.set(m.id, m);
+      if(typeof d.config.aprendizado === 'boolean') config.aprendizado = d.config.aprendizado;
+    }).catch(() => {   // IndexedDB indisponível (navegador antigo, modo privado restrito): só nesta sessão
+      persistente = false; arm = armazenamentoTemporario();
+    }).then(() => { carregada = true; avisar(); });
+
+    const hojeTxt = () => diaTxt(hojeF());
+    const statusEfetivo = m => (m.status === 'ativa' || m.status === 'candidata' || m.status === 'hipotese') && m.validoAte && m.validoAte < hojeTxt() ? 'expirada' : m.status;
+    const vivas = () => [...itens.values()].filter(m => m.status !== 'substituida');
+    const publico = m => Object.freeze(Object.assign(copia(m), {statusEfetivo: statusEfetivo(m), nivelConfianca: nivel(m.confianca), rotulo: ROTULOS[m.categoria] || m.categoria}));
+    const novoId = () => 'm' + agora().toString(36) + (seq++).toString(36);
+
+    function semelhante(m, it){
+      if(m.categoria !== it.categoria) return false;
+      if(it.chave && m.chave === it.chave) return m.polaridade === it.polaridade && R().normalizar(m.conteudo) === R().normalizar(it.conteudo);
+      return R().semelhanca(m.conteudo, it.conteudo) >= 0.7;
+    }
+
+    /** Aplica um item analisado à memória; devolve {acao, memoria, anteriores?} */
+    function registrar(it){
+      const t = agora();
+      const confiancaInicial = it.explicito ? 0.9 : it.tipo === 'hipotese' ? 0.3 : it.opiniao ? 0.4 : 0.7;
+      const statusInicial = it.tipo === 'hipotese' ? 'hipotese' : it.opiniao ? 'candidata' : 'ativa';
+      const ativas = vivas().filter(m => statusEfetivo(m) !== 'expirada');
+
+      // 1) repetição → reforça em vez de duplicar
+      const igual = ativas.find(m => semelhante(m, it));
+      if(igual && !it.correcao){
+        igual.ocorrencias = (igual.ocorrencias || 1) + 1;
+        igual.confianca = Math.min(0.95, Math.max(igual.confianca, confiancaInicial) + 0.15);
+        if(igual.status === 'candidata' && igual.ocorrencias >= 2) igual.status = 'ativa';           // opinião repetida vira preferência
+        if(igual.status === 'hipotese' && it.tipo === 'fato'){ igual.status = 'ativa'; igual.tipo = 'fato'; } // confirmada sem "talvez"
+        // repetida sem marca de tempo deixa de ser temporária; com marca, vale até a data mais distante
+        igual.validoAte = !it.validoAte ? null : (igual.validoAte && igual.validoAte > it.validoAte ? igual.validoAte : it.validoAte);
+        igual.atualizadaEm = t;
+        salvar(igual);
+        return {acao: 'reforcada', memoria: publico(igual)};
+      }
+
+      const nova = {id: novoId(), categoria: it.categoria, conteudo: it.conteudo, chave: it.chave || null, polaridade: it.polaridade || 0,
+        tipo: it.tipo, status: statusInicial, confianca: confiancaInicial, criadaEm: t, atualizadaEm: t,
+        origem: {tipo: it.explicito ? 'pedido_explicito' : 'conversa', regra: it.regra, data: hojeTxt()},
+        usos: 0, ultimoUso: null, ocorrencias: 1, validoAte: it.validoAte || null, sensivel: it.sensivel || null,
+        substituidaPor: null, conflitoCom: []};
+
+      // 2) correção explícita ("na verdade…") → a anterior fica como substituída
+      if(it.correcao){
+        const alvo = (it.chave && ativas.find(m => m.chave === it.chave)) ||
+          ativas.filter(m => m.categoria === it.categoria).map(m => [m, R().semelhanca(m.conteudo, it.conteudo)]).filter(([, s]) => s >= 0.25).sort((a, b) => b[1] - a[1]).map(([m]) => m)[0];
+        if(alvo){
+          nova.status = it.tipo === 'hipotese' ? 'hipotese' : 'ativa'; nova.confianca = Math.max(nova.confianca, 0.75);
+          alvo.status = 'substituida'; alvo.substituidaPor = nova.id; alvo.atualizadaEm = t;
+          itens.set(nova.id, nova); salvar(alvo); salvar(nova);
+          return {acao: 'atualizada', memoria: publico(nova), anteriores: [publico(alvo)]};
+        }
+      }
+
+      // 3) contradição sem correção → as duas ficam pendentes, sem escolher a certa
+      if(it.chave){
+        const outras = ativas.filter(m => m.chave === it.chave && m.status !== 'hipotese' && it.tipo !== 'hipotese');
+        if(outras.length){
+          nova.status = 'conflito';
+          for(const m of outras){
+            m.status = 'conflito'; m.conflitoCom = [...new Set([...(m.conflitoCom || []), nova.id])]; m.atualizadaEm = t;
+            nova.conflitoCom.push(m.id); salvar(m);
+          }
+          itens.set(nova.id, nova); salvar(nova);
+          return {acao: 'conflito', memoria: publico(nova), anteriores: outras.map(publico)};
+        }
+      }
+
+      itens.set(nova.id, nova); salvar(nova);
+      return {acao: 'nova', memoria: publico(nova)};
+    }
+
+    /**
+     * Aprende com um texto da conversa (sem perguntar). Devolve:
+     * {desativado, carregando, resultados:[{acao, memoria?, anteriores?, motivo?}], perguntas:'resto do texto'}
+     */
+    function aprender(texto){
+      const a = R().analisar(texto, {hoje: hojeF()});
+      const base = {desativado: false, carregando: false, resultados: [], perguntas: a.perguntas, detectadas: a.itens.length};
+      if(!carregada) return Object.assign(base, {carregando: true});
+      if(!config.aprendizado) return Object.assign(base, {desativado: true});
+      for(const it of a.itens){
+        if(it.acao === 'bloqueada') base.resultados.push({acao: 'bloqueada', motivo: it.motivo});
+        else if(it.acao === 'sensivel') base.resultados.push({acao: 'sensivel_ignorada', motivo: it.sensivel});
+        else base.resultados.push(registrar(it));
+      }
+      return base;
+    }
+
+    /** Memórias pertinentes a uma pergunta (no máximo `limite`). Conta como uso. */
+    const GRUPOS = [['economiz', 'guarda', 'guarda', 'poupar', 'poupan', 'juntar', 'reserv', 'dinhei', 'gastar', 'gastos', 'gasto'],
+      ['meta', 'metas', 'objeti', 'sonho', 'plano', 'planej', 'pretend', 'quer'], ['habito', 'habito', 'sequen', 'rotina', 'costum']];
+    const grupo = p => { const g = GRUPOS.findIndex(l => l.some(x => p.startsWith(x) || x.startsWith(p))); return g >= 0 ? 'g' + g : p; };
+    const termos = s => new Set(R().palavras(s).map(grupo));
+    const PARA_INTENCAO = {metas: ['objetivo', 'projeto', 'prioridade'], habitos: ['habito'], margem: ['objetivo', 'restricao', 'prioridade', 'decisao'],
+      projecao: ['objetivo', 'restricao', 'prioridade', 'decisao'], gastos: ['restricao', 'decisao'], saldo: [], resumo: []};
+    function relevantes(texto, intencao, limite = 2, contarUso = true){
+      if(!carregada) return [];
+      const q = termos(texto);
+      const cats = PARA_INTENCAO[intencao] || [];
+      const lista = vivas().filter(m => ['ativa', 'hipotese'].includes(statusEfetivo(m)) && !m.sensivel)
+        .map(m => {
+          const mt = termos(m.conteudo + ' ' + (ROTULOS[m.categoria] || ''));
+          let comum = 0; q.forEach(p => { if(mt.has(p)) comum++; });
+          return {m, pontos: comum * 2 + (cats.includes(m.categoria) && comum ? 1 : 0)};
+        })
+        .filter(x => x.pontos >= 2)
+        .sort((a, b) => b.pontos - a.pontos || b.m.confianca - a.m.confianca || b.m.atualizadaEm - a.m.atualizadaEm)
+        .slice(0, limite);
+      const t = agora();
+      if(contarUso) for(const {m} of lista){ m.usos = (m.usos || 0) + 1; m.ultimoUso = t; salvar(m); }
+      return lista.map(({m}) => publico(m));
+    }
+
+    /** Para "o que você sabe sobre mim?": memórias válidas (sem sensíveis), opcionalmente de uma categoria */
+    function consultar({categoria} = {}, contarUso = true){
+      const todas = vivas().filter(m => !categoria || m.categoria === categoria);
+      const t = agora();
+      const usar = m => { if(contarUso){ m.usos = (m.usos || 0) + 1; m.ultimoUso = t; salvar(m); } return publico(m); };
+      const ord = (a, b) => b.confianca - a.confianca || b.atualizadaEm - a.atualizadaEm;
+      return {
+        fatos: todas.filter(m => statusEfetivo(m) === 'ativa' && !m.sensivel).sort(ord).slice(0, 6).map(usar),
+        hipoteses: todas.filter(m => ['hipotese', 'candidata'].includes(statusEfetivo(m)) && !m.sensivel).sort(ord).slice(0, 3).map(publico),
+        conflitos: todas.filter(m => m.status === 'conflito').length,
+        sensiveis: todas.filter(m => m.sensivel && m.status !== 'substituida').length,
+        total: todas.length
+      };
+    }
+
+    /* ---------------- Gerenciamento (tela) ---------------- */
+    function listar({busca = '', categoria = '', incluirSubstituidas = true} = {}){
+      const b = R().normalizar(busca);
+      return [...itens.values()]
+        .filter(m => (incluirSubstituidas || m.status !== 'substituida') && (!categoria || m.categoria === categoria) && (!b || R().normalizar(m.conteudo).includes(b)))
+        .sort((a, b2) => (a.status === 'substituida') - (b2.status === 'substituida') || (b2.status === 'conflito') - (a.status === 'conflito') || b2.atualizadaEm - a.atualizadaEm)
+        .map(publico);
+    }
+    const obter = id => itens.has(id) ? publico(itens.get(id)) : null;
+    function editar(id, {conteudo, categoria}){
+      const m = itens.get(id); if(!m) return null;
+      if(conteudo != null){
+        const c = String(conteudo).replace(/\s+/g, ' ').trim().slice(0, 160);
+        if(!c) return null;
+        const n = R().normalizar(c);
+        if(/senha|token|password|cvv|\d{6,}/.test(n)) return {erro: 'credencial'};
+        m.conteudo = c;
+      }
+      if(categoria && ROTULOS[categoria]) m.categoria = categoria;
+      m.origem = Object.assign({}, m.origem, {editadaManualmente: true});
+      if(m.status === 'candidata' || m.status === 'hipotese'){ m.status = 'ativa'; m.tipo = 'fato'; }
+      m.confianca = Math.max(m.confianca, 0.9); m.atualizadaEm = agora();
+      salvar(m); return publico(m);
+    }
+    function apagar(id){
+      if(!itens.has(id)) return false;
+      itens.delete(id);
+      for(const m of itens.values()) if(m.conflitoCom && m.conflitoCom.includes(id)){
+        m.conflitoCom = m.conflitoCom.filter(x => x !== id);
+        if(!m.conflitoCom.length && m.status === 'conflito') m.status = 'ativa';
+        salvar(m);
+      }
+      gravar(() => arm.apagar(id));
+      return true;
+    }
+    /** Contradição: a pessoa escolhe qual vale; as outras ficam como substituídas */
+    function resolverConflito(idManter){
+      const m = itens.get(idManter); if(!m || m.status !== 'conflito') return false;
+      const t = agora();
+      for(const id of m.conflitoCom){ const o = itens.get(id); if(o){ o.status = 'substituida'; o.substituidaPor = m.id; o.conflitoCom = []; o.atualizadaEm = t; salvar(o); } }
+      m.status = 'ativa'; m.conflitoCom = []; m.confianca = Math.max(m.confianca, 0.9); m.atualizadaEm = t; salvar(m);
+      return true;
+    }
+    function limpar(){ itens.clear(); config.aprendizado = true; return gravar(() => arm.limpar()); }
+    function definirAprendizado(ativo){ config.aprendizado = !!ativo; return gravar(() => arm.salvarConfig('aprendizado', !!ativo)); }
+
+    return Object.freeze({
+      pronto, aprender, relevantes, consultar, listar, obter, editar, apagar, resolverConflito, limpar, definirAprendizado,
+      aprendizadoAtivo: () => config.aprendizado,
+      estado: () => ({carregada, persistente, armazenamento: arm.tipo, erroGravacao, total: itens.size}),
+      aoMudar: f => { ouvintes.add(f); return () => ouvintes.delete(f); },
+      gravacoes: () => fila,
+      ROTULOS
+    });
+  }
+
+  /* ---------------- Textos das respostas ---------------- */
+  const dataBR = ms => { const d = new Date(ms); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
+  const MOTIVO_BLOQUEIO = {
+    credencial: 'Não guardo senhas, tokens, códigos nem credenciais. Nada disso foi salvo.',
+    financeiro: 'Valores e movimentações ficam só nos seus registros financeiros; não viram memória.'
+  };
+  /** Resposta quando a mensagem só tinha informações (nenhuma pergunta) */
+  function textoAprendizado(ap){
+    if(ap.carregando) return 'Ainda estou carregando a memória; tente de novo em um instante.';
+    if(ap.desativado) return 'O aprendizado automático está desativado, então não guardei isso. Você pode ligá-lo de novo em Memória.';
+    const partes = [];
+    for(const r of ap.resultados){
+      const c = r.memoria ? r.memoria.conteudo : '';
+      if(r.acao === 'nova' && r.memoria.status === 'hipotese') partes.push(`Anotei como possibilidade, ainda não confirmada: “${c}”.`);
+      else if(r.acao === 'nova' && r.memoria.status === 'candidata') partes.push(`Anotei “${c}”, mas só passo a considerar isso uma característica sua se você repetir.`);
+      else if(r.acao === 'nova') partes.push(r.memoria.sensivel ? 'Guardei essa informação sensível, como você pediu. Ela não aparece nas respostas sem você perguntar.' : `Anotado: “${c}”.` + (r.memoria.validoAte ? ` Vale até ${r.memoria.validoAte.split('-').reverse().join('/')}.` : ''));
+      else if(r.acao === 'reforcada') partes.push(`Isso eu já sabia: “${c}”. Reforcei essa memória.`);
+      else if(r.acao === 'atualizada') partes.push(`Atualizado: “${c}” (substitui “${r.anteriores[0].conteudo}”).`);
+      else if(r.acao === 'conflito') partes.push(`Isso contradiz o que você disse antes (“${r.anteriores.map(m => m.conteudo).join('”, “')}”). Guardei as duas como pendentes; escolha a certa em Memória.`);
+      else if(r.acao === 'bloqueada') partes.push(MOTIVO_BLOQUEIO[r.motivo]);
+      else if(r.acao === 'sensivel_ignorada') partes.push('Isso parece uma informação sensível; só guardo se você pedir explicitamente (por exemplo: “lembre que …”).');
+    }
+    return [...new Set(partes)].join(' ');
+  }
+  /** Linha "Lembrado" anexada a uma resposta */
+  function textoLembrado(lista){
+    if(!lista.length) return '';
+    return '\n\n' + lista.map(m => m.statusEfetivo === 'hipotese'
+      ? `Possibilidade que você mencionou (não confirmada): ${m.conteudo}.`
+      : `Lembrado: ${m.conteudo} (você me disse em ${dataBR(m.criadaEm)}).`).join('\n');
+  }
+  /** Resposta para "o que você sabe sobre mim?" */
+  function textoConsulta(c, categoria){
+    const sobre = categoria ? ` sobre ${(ROTULOS[categoria] || categoria).toLowerCase()}` : '';
+    if(!c.total) return `Ainda não aprendi nada${sobre}. Eu aprendo com frases como “prefiro treinar de manhã” ou “meu objetivo é viajar em julho”.`;
+    let t = c.fatos.length ? `O que eu lembro${sobre}:\n` + c.fatos.map(m => `• ${m.conteudo}`).join('\n') : `Não tenho nada confirmado${sobre}.`;
+    if(c.hipoteses.length) t += '\n\nAinda não confirmado:\n' + c.hipoteses.map(m => `• ${m.conteudo}`).join('\n');
+    if(c.conflitos) t += `\n\nHá ${c.conflitos} informação(ões) em conflito esperando você escolher a certa, em Memória.`;
+    if(c.sensiveis) t += `\n\n${c.sensiveis} informação(ões) sensível(is) guardada(s) a seu pedido não aparece(m) aqui; veja em Memória.`;
+    return t + '\n\nTudo isso veio do que você me disse; não tiro conclusões por conta própria.';
+  }
+
+  A.criarMemoria = criarMemoria;
+  A.armazenamentoIndexedDB = armazenamentoIndexedDB;
+  A.armazenamentoTemporario = armazenamentoTemporario;
+  A.memoriaTextos = Object.freeze({textoAprendizado, textoLembrado, textoConsulta});
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/memoria-tela.js */
+/* ============================================================
+   ATLAS · Tela de gerenciamento da memória (Fase 3)
+   Lista, categorias, busca, edição, exclusão, conflitos e o controle
+   do aprendizado automático. Usa só a API pública de Atlas.criarMemoria.
+   Todo texto entra com textContent.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+
+  const CSS = `
+.atlas-mem{flex:1;overflow-y:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px}
+.atlas-mem[hidden]{display:none}
+.atlas-mem > *{flex-shrink:0}
+.atlas-mem-lista{display:flex;flex-direction:column;gap:8px}
+.atlas-mem-topo{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border,rgba(148,163,184,.16));border-radius:12px;background:var(--surface,#111D35)}
+.atlas-mem-topo b{display:block;font-size:14px;font-weight:600}
+.atlas-mem-topo span{font-size:12px;color:var(--subtle,#8394AE)}
+.atlas-chave{position:relative;width:52px;height:32px;border-radius:999px;border:1px solid var(--border-strong,rgba(148,163,184,.3));background:var(--surface-3,#1E3052);cursor:pointer;flex:none}
+.atlas-chave::after{content:"";position:absolute;top:4px;left:4px;width:22px;height:22px;border-radius:50%;background:var(--muted,#A3B3CA);transition:transform var(--t-fast,150ms) var(--ease-out,ease),background var(--t-fast,150ms)}
+.atlas-chave[aria-checked="true"]{background:var(--primary,#2563EB);border-color:var(--primary,#2563EB)}
+.atlas-chave[aria-checked="true"]::after{transform:translateX(20px);background:#fff}
+.atlas-mem input[type=search],.atlas-mem-edit input,.atlas-mem-edit select{font:inherit;font-size:16px;color:var(--text,#E7EEF8);background:var(--surface,#111D35);border:1px solid var(--border-strong,rgba(148,163,184,.3));border-radius:10px;padding:9px 12px;min-height:44px;width:100%}
+.atlas-mem input:focus,.atlas-mem select:focus{outline:none;border-color:var(--primary-hi,#60A5FA);box-shadow:0 0 0 3px var(--primary-soft,rgba(59,130,246,.16))}
+.atlas-cats{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.atlas-cats button{flex:none;font:inherit;font-size:13px;padding:7px 12px;min-height:36px;border-radius:999px;border:1px solid var(--border,rgba(148,163,184,.16));background:transparent;color:var(--muted,#A3B3CA);cursor:pointer}
+.atlas-cats button[aria-pressed="true"]{background:var(--primary-soft,rgba(59,130,246,.16));border-color:var(--primary-line,rgba(96,165,250,.45));color:var(--text,#E7EEF8)}
+.atlas-mem-item{border:1px solid var(--border,rgba(148,163,184,.16));border-radius:12px;padding:10px 12px;background:var(--surface,#111D35)}
+.atlas-mem-item.atlas-velha{opacity:.55}
+.atlas-mem-item.atlas-conf{border-color:rgba(251,191,36,.45)}
+.atlas-mem-item p{margin:0 0 4px;font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.atlas-mem-meta{font-size:12px;color:var(--subtle,#8394AE);line-height:1.5}
+.atlas-tags{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 4px}
+.atlas-tag{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border,rgba(148,163,184,.16));color:var(--muted,#A3B3CA)}
+.atlas-tag.atlas-t-aviso{color:var(--warn,#FBBF24);border-color:rgba(251,191,36,.35)}
+.atlas-tag.atlas-t-sens{color:#C4B5FD;border-color:rgba(196,181,253,.35)}
+.atlas-mem-acoes{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.atlas-mem-acoes button{font:inherit;font-size:13px;min-height:36px;padding:6px 12px;border-radius:9px;border:1px solid var(--border-strong,rgba(148,163,184,.3));background:transparent;color:var(--text,#E7EEF8);cursor:pointer}
+.atlas-mem-acoes button:hover{background:var(--surface-2,#172641)}
+.atlas-mem-acoes .atlas-perigo{border-color:rgba(248,113,113,.45);color:var(--neg,#F87171)}
+.atlas-mem-acoes .atlas-ok{background:var(--primary,#2563EB);border-color:var(--primary,#2563EB);color:#fff}
+.atlas-mem-edit{display:flex;flex-direction:column;gap:8px}
+.atlas-mem-aviso{font-size:12.5px;line-height:1.45;color:var(--subtle,#8394AE);margin:0}
+.atlas-mem-alerta{font-size:12.5px;line-height:1.45;color:var(--warn,#FBBF24);margin:0}
+@media (max-width:640px){.atlas-mem-acoes button{min-height:44px}.atlas-cats button{min-height:40px}}
+`;
+
+  const fmt = ms => { try{ return new Intl.DateTimeFormat('pt-BR', {day: '2-digit', month: '2-digit', year: 'numeric'}).format(new Date(ms)); }catch(e){ return ''; } };
+  const dataBR = s => s ? s.split('-').reverse().join('/') : '';
+  const STATUS = {candidata: ['A confirmar', 'aviso'], hipotese: ['Hipótese', 'aviso'], conflito: ['Em conflito', 'aviso'], expirada: ['Expirada', ''], substituida: ['Substituída', '']};
+  const CONF = {alta: 'confiança alta', media: 'confiança média', baixa: 'confiança baixa'};
+  const ORIGEM = {conversa: 'aprendida na conversa', pedido_explicito: 'você pediu para lembrar'};
+
+  /**
+   * memoria   Atlas.criarMemoria(...)
+   * el        função de criar elementos da interface (mesma do painel do ATLAS)
+   * doc       document
+   * aoMudar   (opcional) chamado depois de cada alteração
+   */
+  function montarTelaMemoria(memoria, {el, doc}){
+    if(!doc.getElementById('atlasEstiloMem')){ const s = el('style', {id: 'atlasEstiloMem'}); s.textContent = CSS; doc.head.appendChild(s); }
+    const raizEl = el('div', {class: 'atlas-mem', hidden: true, 'aria-label': 'Memória do ATLAS'});
+    let busca = '', categoria = '', foco = null;
+
+    function desenhar(){
+      raizEl.textContent = '';
+      const st = memoria.estado();
+      // aprendizado automático
+      const chave = el('button', {type: 'button', class: 'atlas-chave', role: 'switch', 'aria-checked': String(memoria.aprendizadoAtivo()), 'aria-label': 'Aprendizado automático'});
+      chave.addEventListener('click', () => { memoria.definirAprendizado(!memoria.aprendizadoAtivo()); desenhar(); raizEl.querySelector('.atlas-chave').focus(); });
+      raizEl.appendChild(el('div', {class: 'atlas-mem-topo'}, [
+        el('div', {}, [el('b', {texto: 'Aprendizado automático'}),
+          el('span', {texto: memoria.aprendizadoAtivo() ? 'Ligado: aprendo com o que você me conta' : 'Desligado: não guardo nada novo'})]),
+        chave
+      ]));
+      raizEl.appendChild(el('p', {class: 'atlas-mem-aviso', texto: 'Fica só neste aparelho, no banco local do navegador (IndexedDB), separada dos seus registros financeiros. Não é criptografada: quem usar este navegador consegue ler. Nunca guardo senhas, tokens nem valores financeiros.'}));
+      if(!st.persistente) raizEl.appendChild(el('p', {class: 'atlas-mem-alerta', texto: 'Este navegador não permitiu o banco local: a memória vale só até fechar o app.'}));
+      if(st.erroGravacao) raizEl.appendChild(el('p', {class: 'atlas-mem-alerta', texto: 'Houve uma falha ao gravar a memória neste aparelho; as últimas alterações podem não ter sido salvas.'}));
+
+      // busca e categorias
+      const campo = el('input', {type: 'search', placeholder: 'Buscar na memória', 'aria-label': 'Buscar na memória', value: busca});
+      campo.addEventListener('input', () => { busca = campo.value; desenharLista(); });
+      raizEl.appendChild(campo);
+      const cats = el('div', {class: 'atlas-cats', role: 'group', 'aria-label': 'Categorias'});
+      for(const [k, rot] of [['', 'Todas'], ...Object.entries(memoria.ROTULOS)]){
+        const b = el('button', {type: 'button', texto: rot, 'aria-pressed': String(categoria === k)});
+        b.addEventListener('click', () => { categoria = k; cats.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); desenharLista(); });
+        cats.appendChild(b);
+      }
+      raizEl.appendChild(cats);
+      raizEl.appendChild(el('div', {class: 'atlas-mem-lista', role: 'list'}));
+      desenharLista();
+
+      // apagar tudo
+      if(memoria.listar().length){
+        const limpar = el('button', {type: 'button', class: 'atlas-lnk atlas-perigo', texto: 'Apagar toda a memória'});
+        limpar.addEventListener('click', () => confirmar(limpar, `Apagar as ${memoria.listar().length} memórias do ATLAS? Seus lançamentos, metas e hábitos não são afetados.`,
+          'Apagar memória', async () => { await memoria.limpar(); desenhar(); }));
+        raizEl.appendChild(el('div', {class: 'atlas-acoes'}, [limpar]));
+      }
+    }
+
+    function confirmar(botao, texto, rotulo, acao){
+      const cancelar = el('button', {type: 'button', class: 'atlas-lnk', texto: 'Cancelar'});
+      const ok = el('button', {type: 'button', class: 'atlas-lnk atlas-apagar', texto: rotulo});
+      const caixa = el('div', {class: 'atlas-confirma', role: 'alertdialog', 'aria-label': rotulo}, [el('p', {texto}), el('div', {}, [cancelar, ok])]);
+      botao.replaceWith(caixa); cancelar.focus();
+      cancelar.addEventListener('click', () => { caixa.replaceWith(botao); botao.focus(); });
+      ok.addEventListener('click', acao);
+    }
+
+    function desenharLista(){
+      const lista = raizEl.querySelector('.atlas-mem-lista'); if(!lista) return;
+      lista.textContent = '';
+      const itens = memoria.listar({busca, categoria});
+      if(!itens.length){
+        lista.appendChild(el('p', {class: 'atlas-vazio', texto: busca || categoria ? 'Nada encontrado.' : 'Ainda não aprendi nada. Conte algo como “prefiro treinar de manhã” ou “meu objetivo é viajar em julho”.'}));
+        return;
+      }
+      for(const m of itens) lista.appendChild(item(m));
+      if(foco){ const f = lista.querySelector(`[data-id="${foco}"]`); if(f) f.scrollIntoView({block: 'nearest'}); foco = null; }
+    }
+
+    function item(m){
+      const velha = m.statusEfetivo === 'substituida' || m.statusEfetivo === 'expirada';
+      const caixa = el('div', {class: 'atlas-mem-item' + (velha ? ' atlas-velha' : '') + (m.status === 'conflito' ? ' atlas-conf' : ''), role: 'listitem', 'data-id': m.id});
+      caixa.appendChild(el('p', {texto: m.conteudo}));
+      const tags = el('div', {class: 'atlas-tags'}, [el('span', {class: 'atlas-tag', texto: m.rotulo})]);
+      if(STATUS[m.statusEfetivo]) tags.appendChild(el('span', {class: 'atlas-tag' + (STATUS[m.statusEfetivo][1] ? ' atlas-t-aviso' : ''), texto: STATUS[m.statusEfetivo][0]}));
+      if(m.validoAte && m.statusEfetivo !== 'expirada') tags.appendChild(el('span', {class: 'atlas-tag', texto: `Temporária até ${dataBR(m.validoAte)}`}));
+      if(m.sensivel) tags.appendChild(el('span', {class: 'atlas-tag atlas-t-sens', texto: 'Sensível'}));
+      caixa.appendChild(tags);
+      const usos = m.usos ? ` · usada ${m.usos} vez${m.usos === 1 ? '' : 'es'}` : ' · ainda não usada';
+      caixa.appendChild(el('div', {class: 'atlas-mem-meta', texto:
+        `Atualizada em ${fmt(m.atualizadaEm)} · ${CONF[m.nivelConfianca]}${usos} · ${m.origem && m.origem.editadaManualmente ? 'editada por você' : (ORIGEM[m.origem && m.origem.tipo] || '')}` +
+        (m.ocorrencias > 1 ? ` · dita ${m.ocorrencias} vezes` : '')}));
+
+      const acoes = el('div', {class: 'atlas-mem-acoes'});
+      if(m.status === 'conflito'){
+        const manter = el('button', {type: 'button', class: 'atlas-ok', texto: 'Esta é a certa'});
+        manter.addEventListener('click', () => { memoria.resolverConflito(m.id); foco = m.id; desenhar(); });
+        acoes.appendChild(manter);
+      }
+      if(m.status !== 'substituida'){
+        const editar = el('button', {type: 'button', texto: 'Editar'});
+        editar.addEventListener('click', () => edicao(caixa, m));
+        acoes.appendChild(editar);
+      }
+      const apagar = el('button', {type: 'button', class: 'atlas-perigo', texto: 'Apagar'});
+      apagar.addEventListener('click', () => confirmar(apagar, 'Apagar esta memória?', 'Apagar', () => { memoria.apagar(m.id); desenhar(); }));
+      acoes.appendChild(apagar);
+      caixa.appendChild(acoes);
+      return caixa;
+    }
+
+    function edicao(caixa, m){
+      const texto = el('input', {type: 'text', value: m.conteudo, maxlength: '160', 'aria-label': 'Conteúdo da memória'});
+      const sel = el('select', {'aria-label': 'Categoria'});
+      for(const [k, rot] of Object.entries(memoria.ROTULOS)){ const o = el('option', {value: k, texto: rot}); if(k === m.categoria) o.selected = true; sel.appendChild(o); }
+      const erro = el('p', {class: 'atlas-mem-alerta', hidden: true});
+      const salvar = el('button', {type: 'button', class: 'atlas-ok', texto: 'Salvar'});
+      const cancelar = el('button', {type: 'button', texto: 'Cancelar'});
+      const form = el('div', {class: 'atlas-mem-edit'}, [texto, sel, erro, el('div', {class: 'atlas-mem-acoes'}, [salvar, cancelar])]);
+      caixa.textContent = ''; caixa.appendChild(form); texto.focus();
+      cancelar.addEventListener('click', () => { foco = m.id; desenharLista(); });
+      salvar.addEventListener('click', () => {
+        const r = memoria.editar(m.id, {conteudo: texto.value, categoria: sel.value});
+        if(!r){ erro.hidden = false; erro.textContent = 'O conteúdo não pode ficar vazio.'; return; }
+        if(r.erro){ erro.hidden = false; erro.textContent = 'Não guardo senhas, tokens nem números longos.'; return; }
+        foco = m.id; desenharLista();
+      });
+    }
+
+    return {elemento: raizEl, desenhar, mostrar: id => { foco = id || null; busca = ''; categoria = ''; desenhar(); }};
+  }
+
+  A.montarTelaMemoria = montarTelaMemoria;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/ia.js */
+/* ============================================================
+   ATLAS · IA conversacional (Fase 4)
+   App → intermediário seguro (Cloudflare Worker) → provedor de IA.
+
+   - Este arquivo NÃO tem chave de API. Ele guarda só o endereço do
+     intermediário e um código de acesso pessoal (não é a chave do provedor).
+   - Com conexão e IA configurada, QUEM INTERPRETA É O MODELO: toda mensagem
+     vai inteira para ele (exceto as que contêm senha, documento, token ou
+     informação sensível). Não há filtro por intenção, frase ou palavra-chave.
+   - O ATLAS offline (assistente.perguntar) roda em paralelo só para a memória
+     aprender (regras da Fase 3) e para ter uma resposta de CONTINGÊNCIA,
+     usada quando não há internet, IA ou resposta válida.
+   - O modelo decide quando consultar: ele só pode PEDIR ferramentas; quem
+     executa é o app, por assistente.ferramentas.executar (somente leitura,
+     validação própria). Nomes fora da lista nunca são executados.
+   - Valores em R$ da resposta são conferidos com os resultados das
+     ferramentas, com a conversa já conferida e com o que a pessoa digitou;
+     um valor que não bate é ocultado (o resto da resposta do modelo fica).
+   - O que vai para o intermediário: data de hoje, mensagens recentes da
+     conversa, até 4 memórias pertinentes (sem sensíveis) e os resultados
+     resumidos das ferramentas pedidas. Nunca a planilha inteira, a memória
+     inteira, credenciais ou mensagens bloqueadas pela memória.
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+
+  const CHAVE_CONFIG = 'atlas_ia_config_v1';
+  const LIMITES = Object.freeze({texto: 1000, turnos: 8, sessaoMs: 30 * 60 * 1000, memorias: 4, resultado: 3800, chamadas: 4, rodadas: 1, tempoMs: 25000});
+  const MOTIVOS = Object.freeze({
+    sem_config: 'a IA ainda não foi configurada neste aparelho',
+    sem_conexao: 'sem conexão com a internet',
+    tempo: 'o serviço de IA demorou demais para responder',
+    codigo_invalido: 'o código de acesso foi recusado',
+    limite: 'muitas perguntas em pouco tempo; aguarde um minuto',
+    servidor_nao_configurado: 'o intermediário ainda não está configurado',
+    provedor_falhou: 'o serviço de IA não respondeu agora',
+    resposta_invalida: 'a resposta da IA veio num formato inesperado',
+    cancelado: 'você interrompeu a resposta',
+    erro: 'houve um problema ao falar com a IA'
+  });
+
+  /* ---------------- Configuração (endereço + código de acesso) ---------------- */
+  function armazenamentoPadrao(){
+    try{ if(raiz.localStorage) return raiz.localStorage; }catch(e){}
+    const m = new Map();
+    return {getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k)};
+  }
+  /** Só https (ou http em localhost/127.0.0.1, para testes locais). Devolve a origem+caminho sem barra final, ou null. */
+  function normalizarEndereco(txt){
+    let u; try{ u = new URL(String(txt || '').trim()); }catch(e){ return null; }
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+    if(!(u.protocol === 'https:' || (u.protocol === 'http:' && local))) return null;
+    if(u.username || u.password || u.search || u.hash) return null;
+    return (u.origin + u.pathname).replace(/\/+$/, '');
+  }
+
+  /* ---------------- Conferência de valores ---------------- */
+  const RE_REAIS = /R\$\s*-?\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?/g;
+  /** Centavos de todos os valores "R$ …" de um texto */
+  function valoresEmReais(texto){
+    const out = []; let m;
+    RE_REAIS.lastIndex = 0;
+    while((m = RE_REAIS.exec(String(texto)))) out.push(parseInt(m[1].replace(/\./g, ''), 10) * 100 + (m[2] ? parseInt(m[2].padEnd(2, '0'), 10) : 0));
+    return out;
+  }
+  /** Números citados pela pessoa ("gastar 200", "R$ 1.500,50", "2 mil") → centavos possíveis */
+  function valoresDigitados(texto){
+    const out = new Set();
+    const t = String(texto).toLowerCase();
+    const re = /(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?\s*(mil\b|k\b)?/g; let m;
+    // contagens não são dinheiro: "3 vezes", "12x", "5 dias", "2 meses", "10%" (não autorizam "R$ 3,00")
+    const CONTAGEM = /^\s*(x\b|vez|vezes|parcelas?\b|dias?\b|semanas?\b|m[eê]s\b|meses\b|anos?\b|%|por ?cento|horas?\b|minutos?\b)/;
+    while((m = re.exec(t))){
+      if(!m[3] && CONTAGEM.test(t.slice(m.index + m[0].length))) continue;
+      if(!m[3] && /^\s*(x\b|vez|vezes)/.test(t.slice(m.index + m[1].length))) continue;
+      if(!m[3] && !m[2] && /(parcel\w*|divid\w*)(\s+em)?\s+$/.test(t.slice(Math.max(0, m.index - 25), m.index))) continue;   // "parcelado em 3"
+      let c = parseInt(m[1].replace(/\./g, ''), 10) * 100 + (m[2] ? parseInt(m[2].padEnd(2, '0'), 10) : 0);
+      if(m[3]) c *= 1000;
+      out.add(c);
+    }
+    return out;
+  }
+  /** Valores em dinheiro (centavos) de um resultado de ferramenta: só campos de valor (…_centavos)
+      e valores "R$ …" escritos nos textos do próprio app (ex.: rótulo "abaixo de −R$ 500").
+      Contagens (dias, parcelas, totais) NÃO viram dinheiro. */
+  function inteirosDe(obj, out = new Set(), chave = ''){
+    if(typeof obj === 'number' && Number.isInteger(obj)){ if(/(^|_)centavos$/.test(chave)) out.add(Math.abs(obj)); }
+    else if(typeof obj === 'string') valoresEmReais(obj.replace(/[−–]/g, '-')).forEach(v => out.add(Math.abs(v)));
+    else if(Array.isArray(obj)) obj.forEach(v => inteirosDe(v, out, chave));
+    else if(obj && typeof obj === 'object') Object.entries(obj).forEach(([k, v]) => inteirosDe(v, out, k));
+    return out;
+  }
+  /** Valores em R$ que a IA citou e que não vieram de nenhuma ferramenta nem da pessoa */
+  function valoresNaoConferidos(texto, permitidos){
+    return valoresEmReais(texto).filter(c => !permitidos.has(Math.abs(c)));
+  }
+
+  /** Senhas, tokens, chaves e números de documento/cartão: a mensagem não sai do aparelho */
+  const RE_SEGREDO = /\b(senhas?|password|passcode|token|api[\s_-]?key|chave\s+(de\s+)?api|chave\s+secreta|pin|cvv|cvc|c[oó]digo\s+de\s+seguran[cç]a|c[oó]digo\s+de\s+verifica[cç][aã]o)\b/i;
+  function pareceSegredo(texto){
+    const t = String(texto || '');
+    if(RE_SEGREDO.test(t.normalize('NFC'))) return true;
+    if(/\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/.test(t)) return true;                                  // CPF
+    for(const m of t.match(/\d[\d .-]{9,}\d/g) || []) if(m.replace(/\D/g, '').length >= 11 && !/^\d{1,3}(\.\d{3})+$/.test(m.trim())) return true;   // cartão, conta, telefone
+    return /(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{20,}/.test(t);      // token longo
+  }
+
+  /* ---------------- Tradução entre o modelo e as ferramentas (Fase 4.2) ----------------
+     O modelo fala em REAIS ("4500", 1299.9); as ferramentas do app trabalham em CENTAVOS inteiros.
+     A conversão é feita aqui, de forma determinística, e os resultados voltam para o modelo já
+     formatados em R$ — ele só copia, não converte nem calcula. */
+  /** "4500", 4500, "4.500,00", "1299.90", "R$ 4.500" → centavos inteiros; null se não for um valor válido */
+  function reaisParaCentavos(v){
+    if(typeof v === 'number') return Number.isFinite(v) && v >= 0 ? Math.round(v * 100) : null;
+    if(typeof v !== 'string') return null;
+    let s = v.trim().replace(/^r\$\s*/i, '');
+    if(/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(s) || /^\d+,\d{1,2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');   // formato brasileiro
+    if(!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+    return Math.round(Number(s) * 100);
+  }
+  const MAX_REAIS = 1e9;
+  const pad2 = n => String(n).padStart(2, '0');
+  /** Argumentos do modelo (esquema do Worker) → entrada do contrato do app. Devolve {ok} ou {erro}. */
+  function paraContrato(nome, args, hoje){
+    const a = {}; for(const [k, v] of Object.entries(args || {})) if(v != null && v !== '') a[k] = v;   // nulos opcionais
+    const hojeISO = `${hoje.getFullYear()}-${pad2(hoje.getMonth() + 1)}-${pad2(hoje.getDate())}`;
+    const centavos = (v, campo, minimo) => {
+      const c = reaisParaCentavos(v);
+      if(c == null || c < minimo || c > MAX_REAIS * 100) return {erro: `"${campo}" deve ser um valor em reais (ex.: 4500)`};
+      return {c};
+    };
+    if(nome === 'projetar'){
+      const out = {};
+      if(a.ate != null) out.ate = String(a.ate);
+      if(a.hipoteticos != null){
+        if(!Array.isArray(a.hipoteticos)) return {erro: '"hipoteticos" deve ser uma lista'};
+        out.hipoteticos = [];
+        for(const h of a.hipoteticos){
+          if(!h || typeof h !== 'object') return {erro: 'hipotético inválido'};
+          const extra = Object.keys(h).filter(k => !['tipo', 'valor_reais', 'data', 'parcelas', 'descricao'].includes(k) && h[k] != null);
+          if(extra.length) return {erro: `campo desconhecido no hipotético: ${extra[0]}`};
+          const v = centavos(h.valor_reais, 'valor_reais', 1); if(v.erro) return v;
+          const x = {tipo: h.tipo, valor_centavos: v.c, data: h.data != null && h.data !== '' ? String(h.data) : hojeISO};
+          if(h.parcelas != null && h.parcelas !== ''){ const n = Number(h.parcelas); if(!Number.isInteger(n)) return {erro: '"parcelas" deve ser um número inteiro'}; x.parcelas = n; }
+          if(h.descricao != null) x.descricao = String(h.descricao).slice(0, 80);
+          out.hipoteticos.push(x);
+        }
+      }
+      for(const k of Object.keys(a)) if(!['ate', 'hipoteticos'].includes(k)) return {erro: `campo desconhecido: ${k}`};
+      return {ok: out};
+    }
+    if(nome === 'margem_gasto'){
+      const out = {};
+      if(a.economizar_reais != null){ const v = centavos(a.economizar_reais, 'economizar_reais', 0); if(v.erro) return v; out.economizar_centavos = v.c; }
+      if(a.ate != null) out.ate = String(a.ate);
+      for(const k of Object.keys(a)) if(!['ate', 'economizar_reais'].includes(k)) return {erro: `campo desconhecido: ${k}`};
+      return {ok: out};
+    }
+    if(nome === 'resumo_mes'){
+      const out = {...a};
+      if(out.mes != null && /^\d{1,2}$/.test(String(out.mes))) out.mes = Number(out.mes);
+      if(out.ano != null) out.ano = String(out.ano);
+      return {ok: out};
+    }
+    return {ok: a};          // demais: o próprio contrato do app valida (campos desconhecidos são recusados)
+  }
+  /** Centavos → "R$ 1.234,56" (negativo: "-R$ 1.234,56") */
+  function formatarReais(c){
+    const n = Math.abs(c), s = String(Math.floor(n / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return (c < 0 ? '-' : '') + 'R$ ' + s + ',' + pad2(n % 100);
+  }
+  /** Resultado da ferramenta → versão para o modelo: valores em centavos viram texto em R$ */
+  function paraModelo(v, chave = ''){
+    if(Array.isArray(v)) return v.map(x => paraModelo(x));
+    if(v && typeof v === 'object'){
+      const o = {};
+      for(const [k, x] of Object.entries(v)){
+        if(k === 'id') continue;
+        if(Number.isInteger(x) && (k.endsWith('_centavos') || (k === 'centavos'))) o[k === 'centavos' ? 'valor' : k.replace(/_centavos$/, '')] = formatarReais(x);
+        else o[k] = paraModelo(x, k);
+      }
+      return o;
+    }
+    return v;
+  }
+
+  /** Nada técnico chega à pessoa: remove chamadas de ferramenta escritas como JSON, marcações e sobras.
+      (O Worker faz a mesma limpeza; aqui vale também para a resposta que chega aos poucos.) */
+  const NOMES_NATURAIS = Object.freeze({consultar_saldo: 'consulta de saldo', resumo_mes: 'resumo do mês', consultar_metas: 'consulta de metas',
+    consultar_habitos: 'consulta de hábitos', projetar: 'simulação de saldo', margem_gasto: 'cálculo de quanto dá para gastar', consultar_memoria: 'consulta ao que você me contou'});
+  function limparTexto(t, parcial = false){
+    let s = String(t || '');
+    // objetos JSON com "name" + "parameters"/"arguments"
+    for(let i = s.indexOf('{'); i >= 0; i = s.indexOf('{', i + 1)){
+      let prof = 0, str = false, esc = false, fim = -1;
+      for(let j = i; j < s.length; j++){
+        const c = s[j];
+        if(str){ if(esc) esc = false; else if(c === '\\') esc = true; else if(c === '"') str = false; continue; }
+        if(c === '"') str = true; else if(c === '{') prof++; else if(c === '}' && --prof === 0){ fim = j + 1; break; }
+      }
+      const pedaco = fim > 0 ? s.slice(i, fim) : s.slice(i);
+      const pareceChamada = /^\{\s*"name"\s*:/.test(pedaco) || /"(parameters|arguments)"\s*:/.test(pedaco);
+      if(fim < 0){ if(parcial && (pareceChamada || /^\{\s*"?$/.test(pedaco) || /^\{\s*"n/.test(pedaco))) s = s.slice(0, i); break; }   // ainda chegando
+      if(pareceChamada){ s = s.slice(0, i) + s.slice(fim); i--; }
+    }
+    // nomes internos de ferramentas/campos viram linguagem natural (o modelo não deve citá-los; isto é a rede de segurança)
+    s = s.replace(/`?\b(consultar_saldo|resumo_mes|consultar_metas|consultar_habitos|margem_gasto|consultar_memoria)\b(\(\))?`?/g, (m, n) => NOMES_NATURAIS[n])
+      .replace(/`projetar(\(\))?`|\bprojetar\(\)|(\bferramenta\s+)"?projetar"?(?=[\s.,;:!?]|$)/g, (m, _p, f) => (f || '') + NOMES_NATURAIS.projetar)
+      .replace(/`?\b[a-z]+(?:_[a-z]+)*_(centavos|reais)\b`?/g, 'valor')
+      .replace(/\b(a|uma|da|na)\s+ferramenta\s+(de\s+)?(?=consulta|resumo|simula|c[aá]lculo|leitura)/gi, (m, art) => ({a: 'a ', uma: 'uma ', da: 'da ', na: 'na '})[art.toLowerCase()] || '');
+    return s.replace(/<\|?\/?(?:python_tag|eom_id|eot_id|start_header_id|end_header_id)\|?>/g, '')
+      .replace(/<function=[^>]*>[\s\S]*?(<\/function>|$)/g, '').replace(/\[TOOL_CALLS\][\s\S]*$/g, '')
+      .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/[ \t]+([.,;:!?])/g, '$1').replace(/[ \t]{2,}/g, ' ')[parcial ? 'trimStart' : 'trim']();
+  }
+
+  /** Nomes de campo que deixam a conta evidente para o modelo (só na visão do modelo; a ferramenta não muda) */
+  const RENOMEAR = {resumo_mes: {saidas: 'saidas_lancadas', diario: 'gasto_diario', saldo_inicio: 'saldo_antes_do_mes', saldo_fim: 'saldo_fim_do_mes'}};
+  function renomear(o, mapa){
+    if(Array.isArray(o)) return o.map(x => renomear(x, mapa));
+    if(!o || typeof o !== 'object') return o;
+    const out = {};
+    for(const [k, v] of Object.entries(o)) out[mapa[k] || k] = renomear(v, mapa);
+    return out;
+  }
+  /** Resultado de ferramenta reduzido para caber no pedido (sem ids internos) */
+  function resumir(res){
+    let limpo = paraModelo(JSON.parse(JSON.stringify(res)));
+    if(limpo && RENOMEAR[limpo.ferramenta] && limpo.dados) limpo = Object.assign({}, limpo, {dados: renomear(limpo.dados, RENOMEAR[limpo.ferramenta])});
+    let s = JSON.stringify(limpo);
+    if(s.length <= LIMITES.resultado) return limpo;
+    for(const k of ['metas', 'habitos']){
+      const d = limpo.dados;
+      while(d && Array.isArray(d[k]) && d[k].length > 1 && JSON.stringify(limpo).length > LIMITES.resultado){ d[k].pop(); d.lista_cortada = true; }
+    }
+    return JSON.stringify(limpo).length <= LIMITES.resultado ? limpo : {ok: false, erro: {codigo: 'resultado_grande', mensagem: 'resultado grande demais para enviar'}};
+  }
+
+  /**
+   * opcoes.assistente   Atlas.assistente (perguntar, ferramentas, memoria)
+   * opcoes.armazenamento (opcional) onde guardar endereço/código; padrão localStorage
+   * opcoes.buscar       (opcional) fetch, para testes
+   * opcoes.agora / hoje (opcionais) relógio, para testes
+   * opcoes.online       (opcional) função que diz se há rede; padrão navigator.onLine
+   */
+  function criarIA(opcoes){
+    const assistente = opcoes.assistente;
+    const memoria = assistente.memoria || null;
+    const arm = opcoes.armazenamento || armazenamentoPadrao();
+    const buscar = opcoes.buscar || ((...a) => raiz.fetch(...a));
+    const agora = opcoes.agora || (() => Date.now());
+    const hojeF = opcoes.hoje || (() => raiz.Nucleo.datas.hoje());
+    const online = opcoes.online || (() => !(raiz.navigator && raiz.navigator.onLine === false));
+    const tempoMs = opcoes.tempoMs || LIMITES.tempoMs;
+    const permitidas = new Set(assistente.ferramentas.listar().filter(f => f.escrita === false).map(f => f.nome).concat(['consultar_memoria']));
+
+    /* ---- configuração ---- */
+    function config(){
+      try{
+        const c = JSON.parse(arm.getItem(CHAVE_CONFIG) || 'null');
+        if(c && normalizarEndereco(c.endereco) && typeof c.codigo === 'string' && c.codigo) return {endereco: normalizarEndereco(c.endereco), codigo: c.codigo};
+      }catch(e){}
+      return null;
+    }
+    function salvarConfig({endereco, codigo}){
+      const e = normalizarEndereco(endereco);
+      if(!e) return {ok: false, motivo: 'Use um endereço https:// válido (o do seu Worker).'};
+      const c = String(codigo || '').trim();
+      if(c.length < 12 || c.length > 200) return {ok: false, motivo: 'O código de acesso deve ter entre 12 e 200 caracteres.'};
+      arm.setItem(CHAVE_CONFIG, JSON.stringify({endereco: e, codigo: c}));
+      return {ok: true};
+    }
+    function apagarConfig(){ try{ arm.removeItem(CHAVE_CONFIG); }catch(e){} novaConversa(); }
+
+    /* ---- contexto da conversa (só na memória do app; some ao fechar) ---- */
+    const sessao = [];
+    const valoresSessao = new Set();   // valores em R$ já conferidos nesta conversa (para perguntas complementares)
+    let ultimoTurno = 0;
+    // Simulação em andamento: CONTEXTO TEMPORÁRIO da conversa (só na memória do app, nunca gravado,
+    // não é memória permanente nem lançamento). Vem só do que o app usou num "projetar" que deu certo.
+    let simulacao = null;   // {itens:[{tipo, valor_reais, parcelas, data, descricao}], turno}
+    let turnoAtual = 0;
+    function contextoAtual(){
+      if(agora() - ultimoTurno > LIMITES.sessaoMs){ sessao.length = 0; valoresSessao.clear(); simulacao = null; }
+      return sessao.slice(-LIMITES.turnos);
+    }
+    function lembrarTurno(pergunta, resposta){
+      sessao.push({papel: 'usuario', texto: pergunta.slice(0, LIMITES.texto)}, {papel: 'assistente', texto: String(resposta).slice(0, 2000)});
+      while(sessao.length > LIMITES.turnos) sessao.shift();
+      ultimoTurno = agora();
+    }
+    const novaConversa = () => { sessao.length = 0; valoresSessao.clear(); simulacao = null; };
+    /** Atualiza a simulação em andamento a partir de um projetar executado com sucesso (substitui a anterior) */
+    function registrarSimulacao(entrada){
+      const hs = (entrada && entrada.hipoteticos || []).slice(0, 3);
+      if(!hs.length){ return; }
+      simulacao = {turno: turnoAtual, itens: hs.map(h => ({tipo: h.tipo, valor_reais: h.valor_centavos / 100, parcelas: h.parcelas || 1,
+        ...(h.data ? {data: h.data} : {}), ...(h.descricao ? {descricao: String(h.descricao).slice(0, 60)} : {})}))};
+    }
+    /** O que vai ao modelo: some depois de SIM_TURNOS mensagens sem nova simulação (assunto mudou) */
+    const SIM_TURNOS = 4;
+    function simulacaoParaEnviar(){
+      if(!simulacao) return null;
+      const atras = turnoAtual - simulacao.turno;
+      if(atras > SIM_TURNOS){ simulacao = null; return null; }
+      return {turnos_atras: atras, itens: simulacao.itens};
+    }
+
+    /* ---- transporte ---- */
+    async function postar(corpo, sinal){
+      const c = config();
+      const ctl = new AbortController();
+      let porTempo = false;
+      const t = setTimeout(() => { porTempo = true; ctl.abort(); }, tempoMs);
+      const repassa = () => ctl.abort();
+      if(sinal){ if(sinal.aborted) ctl.abort(); else sinal.addEventListener('abort', repassa); }
+      try{
+        const r = await buscar(c.endereco + '/v1/conversa', {method: 'POST', headers: {'content-type': 'application/json', 'x-atlas-acesso': c.codigo},
+          body: JSON.stringify(corpo), signal: ctl.signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer'});
+        if(!r.ok){
+          let codigo = ''; try{ codigo = ((await r.json()).erro || {}).codigo || ''; }catch(e){}
+          throw falhaIA(r.status === 401 ? 'codigo_invalido' : r.status === 429 ? 'limite'
+            : (r.status === 503 || codigo === 'provedor_nao_configurado' || codigo === 'servidor_sem_codigo') ? 'servidor_nao_configurado'
+            : r.status === 502 ? 'provedor_falhou' : 'erro');
+        }
+        return r;
+      }catch(e){
+        if(e && e.motivoIA) throw e;
+        if(sinal && sinal.aborted) throw falhaIA('cancelado');
+        if(porTempo) throw falhaIA('tempo');
+        throw falhaIA('sem_conexao');
+      }finally{ clearTimeout(t); if(sinal) sinal.removeEventListener('abort', repassa); }
+    }
+    function falhaIA(motivo){ const e = new Error(MOTIVOS[motivo] || motivo); e.motivoIA = motivo; return e; }
+
+    /** Lê o SSE neutro do intermediário: {"t":"d","v":"…"} … {"t":"fim"} */
+    async function lerFluxo(resp, aoParcial, sinal){
+      if(!resp.body || !resp.body.getReader){ const txt = await resp.text(); return juntarSSE(txt, aoParcial); }
+      const leitor = resp.body.getReader(), dec = new TextDecoder();
+      let buf = '', texto = '', fim = false, porTempo = false;
+      // Parar e tempo-limite também valem enquanto a resposta chega
+      const cortar = () => { try{ leitor.cancel(); }catch(e){} };
+      const t = setTimeout(() => { porTempo = true; cortar(); }, tempoMs);
+      if(sinal) sinal.addEventListener('abort', cortar);
+      try{
+        while(!fim){
+          if(sinal && sinal.aborted) throw falhaIA('cancelado');
+          const {done, value} = await leitor.read();
+          if(done) break;
+          buf += dec.decode(value, {stream: true});
+          let i;
+          while((i = buf.indexOf('\n\n')) >= 0){
+            const bloco = buf.slice(0, i); buf = buf.slice(i + 2);
+            const ev = evento(bloco);
+            if(!ev) continue;
+            if(ev.t === 'd' && typeof ev.v === 'string'){ texto += ev.v; if(aoParcial) aoParcial(texto); }
+            else if(ev.t === 'erro') throw falhaIA('provedor_falhou');
+            else if(ev.t === 'fim') fim = true;
+          }
+        }
+      }catch(e){
+        cortar();
+        if(sinal && sinal.aborted) throw falhaIA('cancelado');
+        if(porTempo) throw falhaIA('tempo');
+        if(e && e.motivoIA) throw e;
+        throw falhaIA('sem_conexao');
+      }finally{ clearTimeout(t); if(sinal) sinal.removeEventListener('abort', cortar); }
+      if(sinal && sinal.aborted) throw falhaIA('cancelado');
+      if(porTempo) throw falhaIA('tempo');
+      if(!fim) throw falhaIA('provedor_falhou');
+      return texto;
+    }
+    const evento = bloco => { const l = bloco.split('\n').find(x => x.startsWith('data:')); if(!l) return null; try{ return JSON.parse(l.slice(5).trim()); }catch(e){ return null; } };
+    function juntarSSE(txt, aoParcial){
+      let texto = '', fim = false;
+      for(const bloco of txt.split('\n\n')){
+        const ev = evento(bloco); if(!ev) continue;
+        if(ev.t === 'd' && typeof ev.v === 'string'){ texto += ev.v; if(aoParcial) aoParcial(texto); }
+        else if(ev.t === 'erro') throw falhaIA('provedor_falhou');
+        else if(ev.t === 'fim') fim = true;
+      }
+      if(!fim) throw falhaIA('provedor_falhou');
+      return texto;
+    }
+
+    /* ---- execução controlada das ferramentas pedidas pela IA ---- */
+    function executarChamada(ch){
+      if(!ch || !permitidas.has(ch.nome)) return {ok: false, erro: {codigo: 'ferramenta_desconhecida', mensagem: 'ferramenta não permitida'}};
+      const args = ch.argumentos && typeof ch.argumentos === 'object' && !Array.isArray(ch.argumentos) ? ch.argumentos : {};
+      if(ch.nome === 'consultar_memoria'){
+        if(!memoria) return {ok: false, erro: {codigo: 'sem_dados', mensagem: 'memória indisponível'}};
+        const cats = A.memoriaRegras ? A.memoriaRegras.CATEGORIAS : [];
+        const categoria = cats.includes(args.categoria) ? args.categoria : undefined;
+        const assunto = typeof args.assunto === 'string' ? args.assunto.slice(0, 80) : '';
+        const geral = () => (r => r.fatos.concat(r.hipoteses))(memoria.consultar({categoria}, false));
+        let lista = assunto ? memoria.relevantes(assunto, null, 4, false) : geral();
+        const semResultado = !!assunto && !lista.length;
+        if(semResultado) lista = geral();
+        return {ok: true, dados: {memorias: lista.slice(0, 6).map(m => ({conteudo: m.conteudo, categoria: m.categoria, tipo: rotuloMemoria(m)})),
+          ...(semResultado ? {observacao: 'nada específico sobre o assunto; estas são as memórias gerais'} : {}), total: lista.length}};
+      }
+      const entrada = paraContrato(ch.nome, args, hojeF());
+      if(entrada.erro) return {ok: false, erro: {codigo: 'entrada_invalida', mensagem: entrada.erro}};
+      const res = assistente.ferramentas.executar(ch.nome, entrada.ok);   // valida tudo de novo e só lê
+      if(ch.nome === 'projetar' && res && res.ok) registrarSimulacao(entrada.ok);
+      return res;
+    }
+
+    /** Rótulo que o modelo recebe. Deriva do status real da memória (confirmada, nao_confirmada, hipotese,
+        temporaria, desatualizada); nenhuma hipótese vira "confirmada". */
+    function rotuloMemoria(m){
+      const hoje = raiz.Nucleo.datas.chaveData(hojeF());
+      if(m.status === 'expirada' || m.status === 'substituida' || (m.validoAte && m.validoAte < hoje)) return 'desatualizada';
+      if(m.status === 'hipotese') return 'hipotese';
+      if(m.status === 'candidata' || m.status === 'conflito') return 'nao_confirmada';
+      if(m.validoAte) return 'temporaria';
+      return m.status === 'ativa' ? 'confirmada' : 'nao_confirmada';
+    }
+    /** Memórias pertinentes para o contexto (sem sensíveis; não conta como uso) */
+    function memoriasPara(texto, intencao){
+      if(!memoria) return [];
+      try{
+        return memoria.relevantes(texto, intencao, LIMITES.memorias, false)
+          .map(m => ({conteudo: String(m.conteudo).slice(0, 200), categoria: m.categoria, tipo: rotuloMemoria(m)}));
+      }catch(e){ return []; }
+    }
+
+    /** A ÚNICA situação em que a mensagem não vai ao modelo quando há conexão: segurança.
+        Não existe filtro por intenção ou por frase: quem interpreta é o modelo. */
+    function reservada(local, texto){
+      return !!(local.memoria && local.memoria.naoGuardarNoHistorico) || pareceSegredo(texto);   // credencial, sensível, documento, token
+    }
+
+    /**
+     * Responde a uma mensagem.
+     * opc.sinal      AbortSignal para o botão Parar
+     * opc.aoParcial  callback(textoAteAgora) para mostrar a resposta enquanto chega
+     * Devolve {texto, fonte:'ia'|'offline', motivo?, local, ferramentas:[nomes], conferido}
+     */
+    async function responder(texto, opc = {}){
+      texto = String(texto || '').slice(0, LIMITES.texto);
+      // O ATLAS offline roda sempre, mas só para: (1) a memória aprender pelas regras da Fase 3 e
+      // (2) ter uma resposta de CONTINGÊNCIA. Com IA disponível, ele não decide nada da conversa.
+      const local = assistente.perguntar(texto);
+      const offline = (motivo, extra = {}) => {
+        // respostas calculadas no aparelho entram no contexto, para a próxima pergunta complementar
+        if(local.ferramenta && local.resultado && local.resultado.ok && motivo !== 'cancelado'){
+          lembrarTurno(texto, local.texto); valoresEmReais(local.texto).forEach(v => valoresSessao.add(v));
+        }
+        return Object.freeze({texto: textoOffline(local, motivo), fonte: 'offline', motivo, local, ferramentas: [], ...extra});
+      };
+
+      if(reservada(local, texto)){
+        const aviso = config() ? '\n\n(Esta mensagem parece conter senha, token, número de documento ou informação sensível. Por segurança, ela não foi enviada à IA nem guardada no histórico; respondi só com o aparelho.)' : '';
+        return Object.freeze({texto: local.texto + aviso, fonte: 'offline', motivo: null, local, ferramentas: [], naoGuardar: true});
+      }
+      if(!config()) return offline('sem_config');
+      if(!online()) return offline('sem_conexao');
+
+      // a mensagem vai INTEIRA ao modelo (inclusive frases que a memória anotou)
+      const mensagens = contextoAtual().concat([{papel: 'usuario', texto}]);
+      const anotadas = (local.memoria && local.memoria.aprendidas || []).filter(a => !a.sensivel).map(a => String(a.conteudo).slice(0, 200));
+      const memorias = memoriasPara(texto, null);
+      const dados = {data_hoje: raiz.Nucleo.datas.chaveData(hojeF()), memorias};
+      if(anotadas.length) dados.anotadas_agora = anotadas.slice(0, 3);
+      turnoAtual++;
+      const sim = simulacaoParaEnviar();
+      if(sim) dados.simulacao_em_andamento = sim;
+      const passos = [], usadas = [], diagnostico = [], recusadas = [], ajustes = [], permitidos = new Set(valoresSessao);
+      for(const m of mensagens) if(m.papel === 'usuario') valoresDigitados(m.texto).forEach(v => permitidos.add(v));
+
+      try{
+        let final = null;
+        // o modelo decide: responder direto, perguntar algo de volta ou pedir ferramentas (até 4 de uma vez);
+        // depois das consultas, a resposta final chega aos poucos (fluxo)
+        while(final == null){
+          const ultima = passos.length >= LIMITES.rodadas;
+          const resp = await postar({versao: 1, mensagens, dados, passos, fluxo: ultima, permitirFerramentas: !ultima}, opc.sinal);
+          if(ultima){ final = await lerFluxo(resp, opc.aoParcial && (t => opc.aoParcial(limparTexto(t, true))), opc.sinal); break; }
+          const r = await resp.json().catch(() => { throw falhaIA('resposta_invalida'); });
+          if(r && Array.isArray(r.recusadas)) r.recusadas.slice(0, 8).forEach(x => recusadas.push({nome: String(x && x.nome || '').slice(0, 60), motivo: String(x && x.motivo || '').slice(0, 160),
+            ...(x && x.recebido ? {recebido: String(x.recebido).slice(0, 300)} : {})}));
+          if(r && Array.isArray(r.ajustes)) r.ajustes.slice(0, 8).forEach(x => ajustes.push(String(x).slice(0, 160)));
+          if(r && r.tipo === 'resposta' && typeof r.texto === 'string' && r.texto.trim()){ final = r.texto; break; }
+          if(!(r && r.tipo === 'ferramentas' && Array.isArray(r.chamadas) && r.chamadas.length)) throw falhaIA('resposta_invalida');
+          const chamadas = r.chamadas.slice(0, LIMITES.chamadas).map((c, i) => ({id: String(c.id || `p${passos.length}c${i}`).slice(0, 64), nome: String(c.nome || ''), argumentos: c.argumentos || {}}))
+            .filter(c => permitidas.has(c.nome));
+          if(!chamadas.length) throw falhaIA('resposta_invalida');
+          const resultados = chamadas.map(c => {
+            const res = executarChamada(c);
+            usadas.push(c.nome);
+            diagnostico.push({nome: c.nome, argumentos: c.argumentos, ok: !!(res && res.ok), erro: res && res.erro ? res.erro.codigo : null});
+            inteirosDe(res).forEach(v => permitidos.add(v));
+            return {id: c.id, nome: c.nome, resultado: resumir(res)};
+          });
+          passos.push({chamadas, resultados});
+          if(opc.sinal && opc.sinal.aborted) throw falhaIA('cancelado');
+        }
+
+        final = limparTexto(final);   // nenhuma chamada/JSON aparece para a pessoa
+        if(!final) throw falhaIA('resposta_invalida');
+        // valores em R$ só das ferramentas, da conversa já conferida ou do que a pessoa digitou;
+        // o resto da resposta do modelo é mantido, mas o número não conferido é ocultado
+        const estranhos = valoresNaoConferidos(final, permitidos);
+        let texto_ = final, motivo = null;
+        if(estranhos.length){
+          RE_REAIS.lastIndex = 0;
+          texto_ = final.replace(RE_REAIS, m => estranhos.includes(valoresEmReais(m)[0]) ? '[valor não conferido]' : m)
+            + '\n\n(Ocultei um valor que não veio do seu painel. Para números, eu consulto o app.)';
+          motivo = 'valor_ocultado';
+        }
+        valoresEmReais(texto_).forEach(v => valoresSessao.add(v));
+        permitidos.forEach(v => valoresSessao.add(v));
+        lembrarTurno(texto, texto_);
+        return Object.freeze({texto: texto_, fonte: 'ia', motivo, local, ferramentas: usadas, chamadas: diagnostico, recusadas, ajustes, conferido: !estranhos.length});
+      }catch(e){
+        return offline(e && e.motivoIA || 'erro', {ferramentas: usadas, chamadas: diagnostico, recusadas, ajustes});
+      }
+    }
+
+    /** Resposta offline com explicação simples de por que a IA não respondeu */
+    function textoOffline(local, motivo){
+      const porque = MOTIVOS[motivo] || MOTIVOS.erro;
+      if(local.intencao === 'ajuda'){
+        if(motivo === 'sem_config') return local.texto;                       // comportamento da Fase 3, sem mudança
+        if(motivo === 'cancelado') return 'Resposta interrompida.';
+        return `Essa pergunta precisa da IA, que não está disponível agora (${porque}). Sem internet eu respondo sobre saldo, gastos do mês, metas, hábitos, projeções e quanto dá para gastar.`;
+      }
+      // contingência de saldo: deixa claro que é o saldo registrado no app, não o de um banco
+      if(local.intencao === 'saldo' && motivo !== 'sem_config') return local.texto + ' (Saldo registrado no app, não o saldo atualizado de um banco.)';
+      return local.texto;
+    }
+
+    /** Teste de conexão para a tela de configuração (não envia dados do painel) */
+    async function testar(){
+      const c = config();
+      if(!c) return {ok: false, motivo: MOTIVOS.sem_config};
+      try{
+        const r = await buscar(c.endereco + '/v1/saude', {method: 'GET', credentials: 'omit', cache: 'no-store'});
+        if(!r.ok) return {ok: false, motivo: 'O endereço respondeu, mas não parece ser o intermediário do ATLAS.'};
+        const d = await r.json();
+        return d && d.ok ? {ok: true} : {ok: false, motivo: 'Resposta inesperada do intermediário.'};
+      }catch(e){ return {ok: false, motivo: 'Não consegui alcançar esse endereço. Confira se ele está certo e se há internet.'}; }
+    }
+
+    return Object.freeze({responder, config, salvarConfig, apagarConfig, configurado: () => !!config(), testar, novaConversa,
+      textoMotivo: m => MOTIVOS[m] || MOTIVOS.erro});
+  }
+
+  A.criarIA = criarIA;
+  A.ia = Object.freeze({CHAVE_CONFIG, LIMITES, valoresEmReais, valoresDigitados, normalizarEndereco, resumir, pareceSegredo,
+    reaisParaCentavos, paraContrato, paraModelo, formatarReais, limparTexto});
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>/* js/atlas/interface.js */
+/* ============================================================
+   ATLAS · Interface de conversa (Fase 2)
+   - Botão flutuante + janela de conversa, por cima das telas existentes
+     (não substitui nem altera nenhuma tela do painel).
+   - Fala com o ATLAS SOMENTE por assistente.perguntar(texto). Não lê dados
+     financeiros, não calcula nada e não interpreta texto por conta própria.
+   - O histórico (só perguntas) fica em Atlas.criarHistorico, chave própria.
+   - Todo texto é inserido com textContent (nada de HTML vindo de respostas).
+   ============================================================ */
+(function(raiz){
+  'use strict';
+  const A = raiz.Atlas = raiz.Atlas || {};
+
+  const SUGESTOES = [
+    'Quanto tenho disponível?',
+    'Quanto gastei neste mês?',
+    'Como estão minhas metas?',
+    'Como está minha sequência de hábitos?',
+    'Qual é minha projeção até o fim do ano?',
+    'Quanto posso gastar se quiser economizar 300?'
+  ];
+
+  const CSS = `
+.atlas-fab{position:fixed;right:20px;bottom:calc(20px + env(safe-area-inset-bottom,0px));z-index:45;width:56px;height:56px;border-radius:50%;
+  border:1px solid var(--primary-line,rgba(96,165,250,.45));background:radial-gradient(120% 120% at 30% 20%,#1E3A6E 0%,#12244A 55%,#0D1A36 100%);
+  color:var(--primary-hi,#60A5FA);display:grid;place-items:center;cursor:pointer;box-shadow:0 10px 28px rgba(2,8,23,.55),0 0 0 1px rgba(147,197,253,.06) inset;
+  transition:transform var(--t-fast,150ms) var(--ease-out,ease),box-shadow var(--t,220ms) var(--ease-out,ease),border-color var(--t,220ms)}
+.atlas-fab:hover{transform:translateY(-2px);border-color:var(--primary-hi,#60A5FA);box-shadow:0 14px 32px rgba(2,8,23,.6),0 0 24px rgba(59,130,246,.25)}
+.atlas-fab:focus-visible,.atlas-p :focus-visible{outline:2px solid var(--focus,#93C5FD);outline-offset:2px}
+.atlas-fab svg{width:26px;height:26px}
+.atlas-fab .atlas-ico-x{display:none}
+.atlas-fab[aria-expanded="true"] .atlas-ico-orb{display:none}
+.atlas-fab[aria-expanded="true"] .atlas-ico-x{display:block}
+.atlas-p{position:fixed;right:20px;bottom:calc(88px + env(safe-area-inset-bottom,0px));z-index:45;width:min(400px,calc(100vw - 40px));
+  height:min(620px,calc(100vh - 164px));height:min(620px,calc(100dvh - 164px));display:flex;flex-direction:column;
+  background:var(--bg-2,#0D182E);border:1px solid var(--border-strong,rgba(148,163,184,.3));border-radius:var(--r-lg,16px);
+  box-shadow:0 24px 60px rgba(2,8,23,.65);overflow:hidden;color:var(--text,#E7EEF8);font-family:var(--font,system-ui,sans-serif);
+  transform-origin:bottom right;animation:atlas-entra var(--t,220ms) var(--ease-out,ease)}
+.atlas-p[hidden]{display:none}
+@keyframes atlas-entra{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+.atlas-topo{display:flex;align-items:center;gap:10px;padding:12px 10px 12px 16px;border-bottom:1px solid var(--border,rgba(148,163,184,.16));
+  background:linear-gradient(180deg,rgba(37,99,235,.10),rgba(37,99,235,0))}
+.atlas-marca{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--primary-hi,#60A5FA);
+  background:var(--primary-soft,rgba(59,130,246,.16));border:1px solid var(--primary-line,rgba(96,165,250,.45));flex:none}
+.atlas-marca svg{width:18px;height:18px}
+.atlas-tit{flex:1;min-width:0}
+.atlas-tit h2{margin:0;font-size:15px;font-weight:650;letter-spacing:.08em}
+.atlas-tit p{margin:2px 0 0;font-size:12px;color:var(--subtle,#8394AE);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.atlas-bt{width:40px;height:40px;border-radius:10px;border:0;background:transparent;color:var(--muted,#A3B3CA);display:grid;place-items:center;cursor:pointer;flex:none}
+.atlas-bt:hover{background:var(--surface-2,#172641);color:var(--text,#E7EEF8)}
+.atlas-bt svg{width:20px;height:20px}
+.atlas-bt[aria-pressed="true"]{background:var(--primary-soft,rgba(59,130,246,.16));color:var(--primary-hi,#60A5FA)}
+.atlas-corpo{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px;overscroll-behavior:contain;scrollbar-width:thin}
+.atlas-ola{margin:auto 0 4px;padding:4px 2px}
+.atlas-ola h3{margin:0 0 6px;font-size:18px;font-weight:600}
+.atlas-ola p{margin:0;font-size:14px;line-height:1.5;color:var(--muted,#A3B3CA)}
+.atlas-sug{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.atlas-sug button{text-align:left;font:inherit;font-size:14px;color:var(--text,#E7EEF8);background:var(--surface,#111D35);
+  border:1px solid var(--border,rgba(148,163,184,.16));border-radius:var(--r,12px);padding:11px 14px;cursor:pointer;min-height:44px;
+  transition:border-color var(--t-fast,150ms),background var(--t-fast,150ms)}
+.atlas-sug button:hover{border-color:var(--primary-line,rgba(96,165,250,.45));background:var(--surface-2,#172641)}
+.atlas-msg{max-width:88%;font-size:14px;line-height:1.55;padding:10px 14px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.atlas-eu{align-self:flex-end;background:var(--primary,#2563EB);color:#fff;border-bottom-right-radius:4px}
+.atlas-ia{align-self:flex-start;background:var(--surface,#111D35);border:1px solid var(--border,rgba(148,163,184,.16));border-bottom-left-radius:4px}
+.atlas-ia.atlas-nao{border-color:rgba(251,191,36,.35)}
+.atlas-nota{display:block;margin-top:6px;font-size:11.5px;color:var(--subtle,#8394AE)}
+.atlas-aprendi{align-self:stretch;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--subtle,#8394AE);margin-top:-6px;padding:0 4px}
+.atlas-aprendi-ico{color:var(--primary-hi,#60A5FA);flex:none}
+.atlas-aprendi-txt{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.atlas-aprendi button{flex:none;font:inherit;font-size:12px;color:var(--primary-hi,#60A5FA);background:none;border:0;padding:6px 4px;cursor:pointer;text-decoration:underline;text-underline-offset:2px;min-height:32px}
+.atlas-sep{align-self:center;font-size:12px;color:var(--subtle,#8394AE);padding:2px 10px;border:1px solid var(--border,rgba(148,163,184,.16));border-radius:999px}
+.atlas-digitando{align-self:flex-start;display:flex;gap:5px;padding:14px 16px;background:var(--surface,#111D35);border:1px solid var(--border,rgba(148,163,184,.16));border-radius:14px;border-bottom-left-radius:4px}
+.atlas-digitando i{width:6px;height:6px;border-radius:50%;background:var(--primary-hi,#60A5FA);opacity:.35;animation:atlas-pulso 1s infinite ease-in-out}
+.atlas-digitando i:nth-child(2){animation-delay:.15s}.atlas-digitando i:nth-child(3){animation-delay:.3s}
+@keyframes atlas-pulso{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-3px)}}
+.atlas-pe{display:flex;gap:8px;padding:12px;border-top:1px solid var(--border,rgba(148,163,184,.16));background:var(--bg-2,#0D182E);
+  padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
+.atlas-pe input{flex:1;min-width:0;font:inherit;font-size:16px;color:var(--text,#E7EEF8);background:var(--surface,#111D35);
+  border:1px solid var(--border-strong,rgba(148,163,184,.3));border-radius:12px;padding:10px 14px;min-height:44px}
+.atlas-pe input::placeholder{color:var(--subtle,#8394AE)}
+.atlas-pe input:focus{outline:none;border-color:var(--primary-hi,#60A5FA);box-shadow:0 0 0 3px var(--primary-soft,rgba(59,130,246,.16))}
+.atlas-enviar{width:44px;height:44px;border-radius:12px;border:0;background:var(--primary,#2563EB);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none}
+.atlas-enviar:disabled{opacity:.45;cursor:default}
+.atlas-enviar svg{width:20px;height:20px}
+.atlas-hist{flex:1;overflow-y:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:8px}
+.atlas-hist[hidden]{display:none}
+.atlas-hist h3{margin:4px 0 2px;font-size:13px;font-weight:600;color:var(--muted,#A3B3CA);text-transform:uppercase;letter-spacing:.06em}
+.atlas-hist .atlas-info{margin:0 0 6px;font-size:12.5px;line-height:1.45;color:var(--subtle,#8394AE)}
+.atlas-item{display:block;width:100%;text-align:left;font:inherit;color:var(--text,#E7EEF8);background:var(--surface,#111D35);border:1px solid var(--border,rgba(148,163,184,.16));
+  border-radius:var(--r,12px);padding:10px 14px;cursor:pointer;min-height:44px}
+.atlas-item:hover{border-color:var(--primary-line,rgba(96,165,250,.45))}
+.atlas-item[aria-current="true"]{border-color:var(--primary-hi,#60A5FA)}
+.atlas-item b{display:block;font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.atlas-item span{font-size:12px;color:var(--subtle,#8394AE)}
+.atlas-vazio{font-size:14px;color:var(--muted,#A3B3CA);padding:12px 0}
+.atlas-acoes{margin-top:auto;padding-top:12px;display:flex;flex-direction:column;gap:8px}
+.atlas-lnk{font:inherit;font-size:14px;min-height:44px;border-radius:12px;cursor:pointer;padding:10px 14px;border:1px solid var(--border-strong,rgba(148,163,184,.3));background:transparent;color:var(--text,#E7EEF8)}
+.atlas-perigo{border-color:rgba(248,113,113,.45);color:var(--neg,#F87171)}
+.atlas-perigo:hover{background:var(--neg-soft,rgba(248,113,113,.14))}
+.atlas-confirma{border:1px solid rgba(248,113,113,.45);border-radius:12px;padding:12px;background:var(--neg-soft,rgba(248,113,113,.14))}
+.atlas-confirma p{margin:0 0 10px;font-size:13.5px;line-height:1.45}
+.atlas-confirma div{display:flex;gap:8px}
+.atlas-confirma button{flex:1}
+.atlas-apagar{background:var(--neg,#F87171);color:#1a0b0b;border:0;font-weight:600}
+.atlas-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (max-width:640px){
+  .atlas-fab{right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+  .atlas-p{inset:0;width:auto;height:auto;border-radius:0;border:0;transform-origin:bottom center}
+  .atlas-p:not([hidden]) ~ .atlas-fab{display:none}
+  .atlas-msg{max-width:92%}
+  .atlas-bt{width:44px;height:44px}
+}
+.atlas-cfg label{display:block;font-size:13px;color:var(--muted,#A3B3CA);margin:6px 0 -2px}
+.atlas-cfg input{width:100%;box-sizing:border-box;font:inherit;font-size:16px;color:var(--text,#E7EEF8);background:var(--surface,#111D35);
+  border:1px solid var(--border-strong,rgba(148,163,184,.3));border-radius:12px;padding:10px 14px;min-height:44px}
+.atlas-cfg input:focus{outline:none;border-color:var(--primary-hi,#60A5FA);box-shadow:0 0 0 3px var(--primary-soft,rgba(59,130,246,.16))}
+.atlas-cfg .atlas-situacao{font-size:13.5px;margin:2px 0 4px}
+.atlas-cfg .atlas-situacao b{color:var(--primary-hi,#60A5FA);font-weight:600}
+.atlas-primario{background:var(--primary,#2563EB);border-color:var(--primary,#2563EB);color:#fff;font-weight:600}
+.atlas-resultado{font-size:13px;line-height:1.45;margin:0;min-height:1em}
+.atlas-resultado.atlas-ok{color:var(--pos,#34D399)}.atlas-resultado.atlas-falha{color:var(--neg,#F87171)}
+.atlas-nota.atlas-nota-ia{color:var(--primary-hi,#60A5FA)}
+.atlas-enviar.atlas-parar{background:var(--surface-2,#172641);border:1px solid var(--border-strong,rgba(148,163,184,.3));color:var(--text,#E7EEF8)}
+.atlas-bt-ia{font:inherit;font-size:12px;font-weight:700;letter-spacing:.04em}
+@media (max-width:640px){.atlas-marca{display:none}}
+.atlas-sug.atlas-mini{flex-direction:row;flex-wrap:wrap;margin:0 0 4px;align-self:flex-start;max-width:92%}
+.atlas-sug.atlas-mini button{font-size:13px;padding:8px 12px;border-radius:999px;min-height:40px}
+@media (prefers-reduced-motion:reduce){.atlas-p,.atlas-digitando i{animation:none}.atlas-fab{transition:none}}
+`;
+
+  const ICO = {
+    orb: '<svg class="atlas-ico-orb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/><path d="M12 3a9 9 0 0 1 9 9"/><path d="M12 21a9 9 0 0 1-9-9"/><circle cx="12" cy="12" r="6.2" opacity=".45"/></svg>',
+    x: '<svg class="atlas-ico-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    fechar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    nova: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+    hist: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
+    mem: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z"/><path d="M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/></svg>',
+    enviar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>',
+    parar: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg>'
+  };
+
+  /**
+   * assistente   objeto com perguntar(texto) (Atlas.assistente)
+   * opcoes.historico  (opcional) histórico pronto; padrão: Atlas.criarHistorico()
+   * opcoes.documento  (opcional) document, para testes
+   */
+  function montarInterface(assistente, opcoes = {}){
+    if(!assistente || typeof assistente.perguntar !== 'function') return null;
+    const doc = opcoes.documento || raiz.document;
+    if(!doc || doc.getElementById('atlasPainel')) return null;
+    const hist = opcoes.historico || A.criarHistorico();
+    const perguntar = (texto, op) => assistente.perguntar(texto, op);   // ÚNICO caminho até os dados
+    const memoria = assistente.memoria || null;                         // só para a tela de Memória
+    const ia = opcoes.ia || null;                                       // (Fase 4) Atlas.criarIA(...), opcional
+
+    const el = (tag, attrs = {}, filhos = []) => {
+      const e = doc.createElement(tag);
+      for(const [k, v] of Object.entries(attrs)){
+        if(k === 'texto') e.textContent = v; else if(k === 'svg') e.innerHTML = v; else if(v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+      }
+      [].concat(filhos).forEach(f => f && e.appendChild(f));
+      return e;
+    };
+
+    const estilo = el('style', {id: 'atlasEstilo'}); estilo.textContent = CSS; doc.head.appendChild(estilo);
+
+    /* ---------- Estrutura ---------- */
+    const btHist = el('button', {type: 'button', class: 'atlas-bt', 'aria-label': 'Histórico de conversas', 'aria-pressed': 'false', title: 'Histórico', svg: ICO.hist});
+    const btMem = memoria ? el('button', {type: 'button', class: 'atlas-bt', 'aria-label': 'Memória do ATLAS', 'aria-pressed': 'false', title: 'Memória', svg: ICO.mem}) : null;
+    const btNova = el('button', {type: 'button', class: 'atlas-bt', 'aria-label': 'Nova conversa', title: 'Nova conversa', svg: ICO.nova});
+    const btFechar = el('button', {type: 'button', class: 'atlas-bt', 'aria-label': 'Fechar o ATLAS', title: 'Fechar', svg: ICO.fechar});
+    const btIA = ia ? el('button', {type: 'button', class: 'atlas-bt atlas-bt-ia', 'aria-label': 'Configurar a IA', 'aria-pressed': 'false', title: 'IA', texto: 'IA'}) : null;
+    const subtitulo = el('p', {id: 'atlasModo'});
+    const topo = el('header', {class: 'atlas-topo'}, [
+      el('span', {class: 'atlas-marca', svg: ICO.orb}),
+      el('div', {class: 'atlas-tit'}, [el('h2', {id: 'atlasTitulo', texto: 'ATLAS'}), subtitulo]),
+      btIA, btMem, btHist, btNova, btFechar
+    ]);
+    function atualizarModo(){
+      const ligada = ia && ia.configurado();
+      const semRede = raiz.navigator && raiz.navigator.onLine === false;
+      subtitulo.textContent = ligada ? (semRede ? 'Sem internet · offline' : 'IA ligada')
+        : memoria ? 'Offline · memória local' : 'Offline · somente consulta';
+    }
+    atualizarModo();
+    if(ia && raiz.addEventListener){ raiz.addEventListener('online', atualizarModo); raiz.addEventListener('offline', atualizarModo); }
+    const corpo = el('div', {class: 'atlas-corpo', role: 'log', 'aria-live': 'polite', 'aria-relevant': 'additions', 'aria-label': 'Conversa'});
+    const histView = el('div', {class: 'atlas-hist', hidden: true});
+    const cfgView = ia ? el('div', {class: 'atlas-hist atlas-cfg', hidden: true}) : null;
+    const telaMem = memoria && A.montarTelaMemoria ? A.montarTelaMemoria(memoria, {el, doc}) : null;
+    const campo = el('input', {type: 'text', id: 'atlasCampo', maxlength: ia ? '1000' : '200', autocomplete: 'off', enterkeyhint: 'send',
+      placeholder: ia ? 'Escreva o que quiser…' : 'Pergunte sobre saldo, gastos, metas…', 'aria-label': 'Sua mensagem para o ATLAS'});
+    const btEnviar = el('button', {type: 'submit', class: 'atlas-enviar', 'aria-label': 'Enviar pergunta', disabled: true, svg: ICO.enviar});
+    const form = el('form', {class: 'atlas-pe'}, [campo, btEnviar]);
+    const status = el('p', {class: 'atlas-sr', role: 'status'});
+    const painel = el('section', {id: 'atlasPainel', class: 'atlas-p', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'atlasTitulo', hidden: true},
+      [topo, corpo, histView, cfgView, telaMem && telaMem.elemento, form, status]);
+    const fab = el('button', {type: 'button', class: 'atlas-fab', 'aria-label': 'Abrir o ATLAS', 'aria-expanded': 'false', 'aria-controls': 'atlasPainel',
+      title: 'ATLAS', svg: ICO.orb + ICO.x});
+    doc.body.appendChild(painel);
+    doc.body.appendChild(fab);
+
+    /* ---------- Conversa ---------- */
+    let ocupado = false;
+    const rolar = () => { corpo.scrollTop = corpo.scrollHeight; };
+    function mensagemEu(texto){ corpo.appendChild(el('div', {class: 'atlas-msg atlas-eu', texto})); }
+    function mensagemIa(r, nota, notaIA){
+      const m = el('div', {class: 'atlas-msg atlas-ia' + (r.intencao === 'ajuda' ? ' atlas-nao' : '')});
+      m.appendChild(doc.createTextNode(r.texto));
+      if(nota) m.appendChild(el('span', {class: 'atlas-nota' + (notaIA ? ' atlas-nota-ia' : ''), texto: nota}));
+      corpo.appendChild(m);
+    }
+    const sugestoes = (classe = 'atlas-sug') => el('div', {class: classe, role: 'group', 'aria-label': 'Sugestões de perguntas'},
+      SUGESTOES.map(s => { const b = el('button', {type: 'button', texto: s}); b.addEventListener('click', () => enviar(s)); return b; }));
+    function boasVindas(){
+      const sug = sugestoes();
+      corpo.appendChild(el('div', {class: 'atlas-ola'}, [
+        el('h3', {texto: 'Olá! Eu sou o ATLAS.'}),
+        el('p', {texto: 'Respondo com os números do seu painel, sem internet. Eu só consulto: não altero lançamentos, metas nem hábitos.' +
+          (memoria ? ' Também lembro do que você me conta (como “prefiro treinar de manhã”); tudo fica em Memória, onde você vê, edita e apaga.' : '') +
+          (ia ? (ia.configurado() ? ' A IA está ligada: pode perguntar do seu jeito.' : ' Para perguntas livres, ligue a IA no botão IA.') : '') + ' Comece por uma destas:'}),
+        sug
+      ]));
+    }
+    /** Aviso discreto quando o ATLAS aprende algo, com atalho para ver ou desfazer */
+    function avisoAprendizado(r){
+      const lista = r.memoria && r.memoria.aprendidas || [];
+      if(!lista.length || !telaMem) return;
+      for(const a of lista){
+        const ver = el('button', {type: 'button', texto: 'Ver'});
+        const desfazer = el('button', {type: 'button', texto: 'Desfazer'});
+        const rotulo = a.acao === 'conflito' ? 'Pendente de conferência' : a.acao === 'atualizada' ? 'Memória atualizada' : 'Memorizei';
+        const linha = el('div', {class: 'atlas-aprendi', role: 'note'}, [
+          el('span', {class: 'atlas-aprendi-ico', texto: '✦', 'aria-hidden': 'true'}),
+          el('span', {class: 'atlas-aprendi-txt', texto: a.sensivel ? `${rotulo}: informação sensível` : `${rotulo}: ${a.conteudo}`}), ver, desfazer]);
+        ver.addEventListener('click', () => mostrar('memoria', a.id));
+        desfazer.addEventListener('click', () => { memoria.apagar(a.id); linha.replaceWith(el('div', {class: 'atlas-aprendi', role: 'note', texto: 'Desfeito: não vou lembrar disso.'})); });
+        corpo.appendChild(linha);
+      }
+    }
+    function desenharConversa(){
+      corpo.textContent = '';
+      const id = hist.atual(), c = id ? hist.obter(id) : null;
+      if(!c || !c.perguntas.length){ boasVindas(); return; }
+      corpo.appendChild(el('div', {class: 'atlas-sep', texto: 'Respostas recalculadas com os dados de agora'}));
+      for(const p of c.perguntas){
+        mensagemEu(p.texto);
+        let r; try{ r = perguntar(p.texto, {aprender: false}); }catch(e){ r = {texto: 'Não consegui recalcular esta resposta.', intencao: 'erro'}; }
+        mensagemIa(r);
+      }
+      rolar();
+    }
+    function enviar(texto){
+      texto = String(texto || '').trim();
+      if(!texto || ocupado) return;
+      ocupado = true; campo.value = ''; btEnviar.disabled = true;
+      const ola = corpo.querySelector('.atlas-ola'); if(ola) ola.remove();
+      mensagemEu(texto);
+      const dig = el('div', {class: 'atlas-digitando', 'aria-label': 'ATLAS está consultando'}, [el('i'), el('i'), el('i')]);
+      corpo.appendChild(dig); rolar(); status.textContent = 'Consultando…';
+      if(ia && ia.configurado()){ enviarIA(texto, dig); return; }
+      const inicio = Date.now();
+      setTimeout(() => {
+        let r; try{ r = perguntar(texto); }catch(e){ r = {texto: 'Algo deu errado ao consultar. Tente de novo.', intencao: 'erro'}; }
+        // credenciais e dados sensíveis não vão para o histórico de conversas
+        if(!(r.memoria && r.memoria.naoGuardarNoHistorico)){ try{ hist.registrar(texto, r.intencao); }catch(e){} }
+        setTimeout(() => {   // o indicador fica visível um instante, mesmo quando a conta é instantânea
+          dig.remove(); mensagemIa(r); avisoAprendizado(r);
+          corpo.querySelectorAll('.atlas-mini').forEach(x => x.remove());
+          if(r.intencao === 'ajuda') corpo.appendChild(sugestoes('atlas-sug atlas-mini'));   // exemplos tocáveis
+          rolar(); status.textContent = '';
+          ocupado = false; btEnviar.disabled = !campo.value.trim();
+        }, Math.max(0, 380 - (Date.now() - inicio)));
+      }, 30);
+    }
+    /* ---------- Com IA (Fase 4) ---------- */
+    let controle = null;   // AbortController da resposta em andamento (botão Parar)
+    function modoParar(sim){
+      btEnviar.classList.toggle('atlas-parar', sim);
+      btEnviar.innerHTML = sim ? ICO.parar : ICO.enviar;
+      btEnviar.setAttribute('aria-label', sim ? 'Parar a resposta' : 'Enviar pergunta');
+      btEnviar.disabled = sim ? false : !campo.value.trim();
+    }
+    function notaDe(r){
+      if(r.fonte === 'ia') return [r.motivo === 'valor_ocultado' ? 'IA · um valor não conferido foi ocultado' : (r.ferramentas && r.ferramentas.length ? 'IA · consultou o seu painel' : 'IA'), true];
+      if(!r.motivo || r.motivo === 'sem_config') return [r.motivo ? '' : 'Resposta offline', false];
+      if(r.motivo === 'valor_nao_conferido') return ['Valor da IA não conferido · resposta do aparelho', false];
+      if(r.motivo === 'cancelado') return ['Interrompida', false];
+      return [`Resposta offline · ${ia.textoMotivo(r.motivo)}`, false];
+    }
+    async function enviarIA(texto, dig){
+      controle = new AbortController();
+      modoParar(true);
+      let bolha = null;
+      const aoParcial = parcial => {
+        if(!bolha){ dig.remove(); bolha = el('div', {class: 'atlas-msg atlas-ia', 'aria-busy': 'true'}); corpo.appendChild(bolha); }
+        bolha.textContent = parcial; rolar();
+      };
+      let r;
+      try{ r = await ia.responder(texto, {sinal: controle.signal, aoParcial}); }
+      catch(e){ r = {texto: 'Algo deu errado ao consultar. Tente de novo.', fonte: 'offline', motivo: 'erro', local: {intencao: 'erro'}}; }
+      const local = r.local || {};
+      if(!r.naoGuardar && !(local.memoria && local.memoria.naoGuardarNoHistorico)){ try{ hist.registrar(texto, local.intencao); }catch(e){} }
+      dig.remove(); if(bolha) bolha.remove();
+      const [nota, ehIA] = notaDe(r);
+      mensagemIa({texto: r.texto, intencao: r.fonte === 'ia' ? 'ia' : local.intencao}, nota, ehIA);
+      avisoAprendizado(local);
+      corpo.querySelectorAll('.atlas-mini').forEach(x => x.remove());
+      if(r.fonte !== 'ia' && local.intencao === 'ajuda') corpo.appendChild(sugestoes('atlas-sug atlas-mini'));
+      rolar(); status.textContent = '';
+      controle = null; ocupado = false; modoParar(false); atualizarModo();
+    }
+
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if(controle){ controle.abort(); return; }      // botão Parar
+      enviar(campo.value); campo.focus();
+    });
+    campo.addEventListener('input', () => { if(!controle) btEnviar.disabled = ocupado || !campo.value.trim(); });
+
+    /* ---------- Histórico ---------- */
+    const fmt = ms => { try{ return new Intl.DateTimeFormat('pt-BR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}).format(new Date(ms)); }catch(e){ return ''; } };
+    let modo = 'conversa';
+    /** Alterna entre conversa, histórico e memória dentro da mesma janela */
+    function mostrar(novo, focoMemoria){
+      modo = novo;
+      corpo.hidden = form.hidden = novo !== 'conversa';
+      histView.hidden = novo !== 'historico';
+      if(telaMem) telaMem.elemento.hidden = novo !== 'memoria';
+      if(cfgView) cfgView.hidden = novo !== 'ia';
+      btHist.setAttribute('aria-pressed', String(novo === 'historico'));
+      if(btMem) btMem.setAttribute('aria-pressed', String(novo === 'memoria'));
+      if(btIA) btIA.setAttribute('aria-pressed', String(novo === 'ia'));
+      if(novo === 'historico') desenharHistorico();
+      else if(novo === 'memoria') telaMem.mostrar(focoMemoria);
+      else if(novo === 'ia') desenharConfig();
+      else { desenharConversa(); campo.focus(); }
+    }
+    const mostrarHistorico = sim => mostrar(sim ? 'historico' : 'conversa');
+    function desenharHistorico(){
+      histView.textContent = '';
+      histView.appendChild(el('h3', {texto: 'Conversas'}));
+      histView.appendChild(el('p', {class: 'atlas-info', texto: 'Ficam só neste aparelho, separadas dos seus registros. Guardo apenas as perguntas; ao reabrir, as respostas são recalculadas.'}));
+      const lista = hist.listar(), atual = hist.atual();
+      if(!lista.length) histView.appendChild(el('p', {class: 'atlas-vazio', texto: 'Nenhuma conversa ainda.'}));
+      for(const c of lista){
+        const b = el('button', {type: 'button', class: 'atlas-item', 'aria-current': c.id === atual ? 'true' : false},
+          [el('b', {texto: c.titulo}), el('span', {texto: `${fmt(c.atualizada)} · ${c.total} pergunta${c.total === 1 ? '' : 's'}`})]);
+        b.addEventListener('click', () => { hist.abrir(c.id); if(ia) ia.novaConversa(); mostrarHistorico(false); });
+        histView.appendChild(b);
+      }
+      const acoes = el('div', {class: 'atlas-acoes'});
+      const nova = el('button', {type: 'button', class: 'atlas-lnk', texto: 'Nova conversa'});
+      nova.addEventListener('click', () => { hist.nova(); if(ia) ia.novaConversa(); mostrarHistorico(false); });
+      acoes.appendChild(nova);
+      if(lista.length){
+        const limpar = el('button', {type: 'button', class: 'atlas-lnk atlas-perigo', texto: 'Limpar histórico'});
+        limpar.addEventListener('click', () => {
+          const cancelar = el('button', {type: 'button', class: 'atlas-lnk', texto: 'Cancelar'});
+          const apagar = el('button', {type: 'button', class: 'atlas-lnk atlas-apagar', texto: 'Apagar conversas'});
+          const caixa = el('div', {class: 'atlas-confirma', role: 'alertdialog', 'aria-label': 'Confirmar limpeza do histórico'}, [
+            el('p', {texto: `Apagar ${lista.length} conversa${lista.length === 1 ? '' : 's'} do ATLAS? Seus lançamentos, metas e hábitos não são afetados.`}),
+            el('div', {}, [cancelar, apagar])
+          ]);
+          limpar.replaceWith(caixa); cancelar.focus();
+          cancelar.addEventListener('click', () => { caixa.replaceWith(limpar); limpar.focus(); });
+          apagar.addEventListener('click', () => { hist.limpar(); status.textContent = 'Histórico do ATLAS apagado.'; desenharHistorico(); });
+        });
+        acoes.appendChild(limpar);
+      }
+      histView.appendChild(acoes);
+    }
+    /* ---------- Configuração da IA (Fase 4) ---------- */
+    function desenharConfig(){
+      cfgView.textContent = '';
+      const c = ia.config();
+      cfgView.appendChild(el('h3', {texto: 'IA conversacional'}));
+      cfgView.appendChild(el('p', {class: 'atlas-info', texto: 'Com a IA ligada, o ATLAS entende perguntas livres e acompanha o assunto (“e se eu gastar 200?”). Os números continuam vindo do seu painel: a IA só pede consultas, que são calculadas aqui no aparelho. Ela não altera nada.'}));
+      cfgView.appendChild(el('p', {class: 'atlas-info', texto: 'O que é enviado ao intermediário: a pergunta, as últimas mensagens desta conversa, até 4 memórias ligadas ao assunto e os resultados resumidos das consultas pedidas. Nunca a planilha inteira, senhas nem informações sensíveis. Sem internet, tudo continua funcionando offline.'}));
+      const sit = el('p', {class: 'atlas-situacao'});
+      sit.appendChild(doc.createTextNode('Situação: ')); sit.appendChild(el('b', {texto: c ? 'ligada' : 'desligada'}));
+      cfgView.appendChild(sit);
+      const campoEnd = el('input', {type: 'url', id: 'atlasIaEndereco', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', maxlength: '200', placeholder: 'https://atlas-intermediario.….workers.dev'});
+      const campoCod = el('input', {type: 'password', id: 'atlasIaCodigo', autocomplete: 'off', spellcheck: 'false', maxlength: '200', placeholder: c ? '(mantido; digite para trocar)' : 'código de acesso'});
+      if(c) campoEnd.value = c.endereco;
+      cfgView.appendChild(el('label', {for: 'atlasIaEndereco', texto: 'Endereço do intermediário (Worker)'}));
+      cfgView.appendChild(campoEnd);
+      cfgView.appendChild(el('label', {for: 'atlasIaCodigo', texto: 'Código de acesso'}));
+      cfgView.appendChild(campoCod);
+      cfgView.appendChild(el('p', {class: 'atlas-info', texto: 'O código fica salvo só neste aparelho, sem criptografia. Ele não é a chave do provedor de IA: essa chave, quando existe, fica apenas no servidor.'}));
+      const resultado = el('p', {class: 'atlas-resultado', role: 'status'});
+      const salvar = el('button', {type: 'button', class: 'atlas-lnk atlas-primario', texto: 'Salvar e testar conexão'});
+      const acoes = el('div', {class: 'atlas-acoes'}, [resultado, salvar]);
+      salvar.addEventListener('click', async () => {
+        const codigo = campoCod.value || (c ? c.codigo : '');
+        const s = ia.salvarConfig({endereco: campoEnd.value, codigo});
+        if(!s.ok){ resultado.className = 'atlas-resultado atlas-falha'; resultado.textContent = s.motivo; return; }
+        salvar.disabled = true; resultado.className = 'atlas-resultado'; resultado.textContent = 'Testando…';
+        const t = await ia.testar();
+        salvar.disabled = false; atualizarModo();
+        sit.lastChild.textContent = 'ligada'; campoCod.value = ''; campoCod.placeholder = '(mantido; digite para trocar)';
+        resultado.className = 'atlas-resultado ' + (t.ok ? 'atlas-ok' : 'atlas-falha');
+        resultado.textContent = t.ok ? 'Conectado. O código de acesso é conferido na primeira pergunta.' : `Salvo, mas o teste falhou: ${t.motivo} Enquanto isso, respondo offline.`;
+      });
+      if(c){
+        const desligar = el('button', {type: 'button', class: 'atlas-lnk atlas-perigo', texto: 'Desligar a IA e apagar o código'});
+        desligar.addEventListener('click', () => { ia.apagarConfig(); atualizarModo(); desenharConfig(); status.textContent = 'IA desligada. O ATLAS responde offline.'; });
+        acoes.appendChild(desligar);
+      }
+      cfgView.appendChild(acoes);
+    }
+    if(btIA) btIA.addEventListener('click', () => mostrar(modo === 'ia' ? 'conversa' : 'ia'));
+
+    btHist.addEventListener('click', () => mostrar(modo === 'historico' ? 'conversa' : 'historico'));
+    if(btMem) btMem.addEventListener('click', () => mostrar(modo === 'memoria' ? 'conversa' : 'memoria'));
+    // a memória carrega do IndexedDB em segundo plano; até lá o envio fica bloqueado
+    if(memoria && memoria.pronto){
+      let carregando = true;
+      const liberar = () => { carregando = false; btEnviar.disabled = ocupado || !campo.value.trim(); };
+      campo.addEventListener('input', () => { if(carregando) btEnviar.disabled = true; });
+      memoria.pronto.then(liberar, liberar);
+    }
+    btNova.addEventListener('click', () => { hist.nova(); if(ia) ia.novaConversa(); mostrarHistorico(false); });
+
+    /* ---------- Abrir e fechar ---------- */
+    function abrir(){
+      painel.hidden = false; fab.setAttribute('aria-expanded', 'true'); fab.setAttribute('aria-label', 'Fechar o ATLAS');
+      mostrarHistorico(false);
+    }
+    function fechar(){
+      painel.hidden = true; fab.setAttribute('aria-expanded', 'false'); fab.setAttribute('aria-label', 'Abrir o ATLAS');
+      fab.focus();
+    }
+    fab.addEventListener('click', () => painel.hidden ? abrir() : fechar());
+    btFechar.addEventListener('click', fechar);
+    painel.addEventListener('keydown', e => { if(e.key === 'Escape'){ e.stopPropagation(); fechar(); } });
+
+    return Object.freeze({abrir, fechar, enviar, historico: hist});
+  }
+
+  A.montarInterface = montarInterface;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
 <script>
 /* App instalável: registra o service worker (só na versão publicada, com <html data-app>) */
 if(document.documentElement.dataset.app && 'serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))){
@@ -1035,7 +3628,7 @@ const fmtNum2 = new Intl.NumberFormat('pt-BR', {minimumFractionDigits:2, maximum
 const brl = c => fmtBRL.format(c / 100);          // centavos → "R$ 1.234,56"
 const brl0 = c => fmtBRL0.format(c / 100);
 const compacto = c => (c < 0 ? '-' : '') + 'R$ ' + fmtCompacto.format(Math.abs(c) / 100);
-const cent = v => (v == null ? 0 : Math.round(v * 100));
+const cent = Nucleo.financas.cent;
 const MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 const MES_AB = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
 const ANOS_PLANILHA = Object.keys(DATA.anos);           // anos que vieram da planilha (pode ser nenhum)
@@ -1077,11 +3670,7 @@ const ico = (n, cls = 'i sm') => `<svg class="${cls}" viewBox="0 0 24 24" aria-h
 /* ============================================================
    Datas locais (nunca UTC)
    ============================================================ */
-function hoje(){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
-function chaveData(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
-function somaDias(d, n){ return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
-function lerData(s){ const [a,m,d] = s.split('-').map(Number); return new Date(a, m-1, d); }
-function difDias(a, b){ return Math.round((a - b) / 86400000); }
+const {hoje, chaveData, somaDias, lerData, difDias} = Nucleo.datas; // núcleo: js/nucleo/datas.js
 const primeiraMaiuscula = s => s.charAt(0).toUpperCase() + s.slice(1);
 
 /* ============================================================
@@ -1091,111 +3680,17 @@ const primeiraMaiuscula = s => s.charAt(0).toUpperCase() + s.slice(1);
    Saldo dias 2–31 = Saldo do dia anterior + E − (S + D)
    Saída Total = SAÍDAS + DIÁRIO · Resultado (Performance) = ENTRADAS − Saída Total
    ============================================================ */
-const pad2 = n => String(n).padStart(2, '0');
-/** Chave de um dia da planilha: "2026-10-12" (vai até o dia 31 em todos os meses, como na planilha) */
-const chaveDia = (ano, mes, dia) => `${ano}-${pad2(mes + 1)}-${pad2(dia)}`;
-let IDX_LANC = {}; // lançamentos do usuário indexados por dia
-
-/** Dias de um mês: a planilha usa sempre 31; nos demais anos, o calendário real */
-const diasNoMes = (ano, mes) => ehPlanilha(ano) ? 31 : new Date(+ano, mes + 1, 0).getDate();
-const MES_VAZIO = {mes:'', diario:null, lanc:{}};
-/** Valor de uma entrada/saída da planilha, já com a edição feita no app (se houver) */
-function valorPlanilha(l, tipo, k, comEdicoes){
-  if(l[tipo] == null) return 0;
-  const aj = comEdicoes ? estado.financas.ajustes[`${k}|${tipo}`] : null;
-  return aj ? (aj.removido ? 0 : aj.valor) : cent(l[tipo]);
-}
-/**
- * Gasto diário de um dia sem alteração: o da planilha (anos dela) ou o padrão do perfil,
- * que só conta a partir do dia em que a pessoa começou a usar o app (config.inicio).
- */
-function diarioPadraoDoDia(ano, mes, dia, comEdicoes = true){
-  if(ehPlanilha(ano)) return cent(DATA.anos[ano][mes].diario);
-  if(!comEdicoes) return 0;
-  const inicio = estado.config.inicio || '';
-  return chaveDia(ano, mes, dia) >= inicio ? estado.config.diarioPadrao : 0;
-}
-/**
- * Calcula um ano com as fórmulas da planilha.
- * comEdicoes = true aplica os lançamentos do usuário, os valores da planilha editados e o gasto diário alterado.
- * Anos da planilha começam do zero em janeiro (como no .xlsx); os outros continuam do saldo do ano anterior.
- */
-function calcularAno(ano, comEdicoes, saldoInicial = 0){
-  let saldo = saldoInicial;
-  const plan = ehPlanilha(ano) ? DATA.anos[ano] : null;
-  return MESES.map((nome, mi) => {
-    const m = plan ? plan[mi] : MES_VAZIO, nd = diasNoMes(ano, mi);
-    const dias = []; let E = 0, S = 0, D = 0, alterados = 0, nLanc = 0;
-    const dPlan = plan ? cent(m.diario) : diarioPadraoDoDia(ano, mi, nd, comEdicoes);
-    for(let dia = 1; dia <= nd; dia++){
-      const l = m.lanc[dia] || {}, k = chaveDia(ano, mi, dia);
-      let e = valorPlanilha(l, 'e', k, comEdicoes), s = valorPlanilha(l, 's', k, comEdicoes), d = plan ? dPlan : diarioPadraoDoDia(ano, mi, dia, comEdicoes), diarioAlterado = false;
-      const extras = comEdicoes ? (IDX_LANC[k] || []) : [];
-      extras.forEach(x => { if(x.tipo === 'e') e += x.valor; else s += x.valor; });
-      nLanc += extras.length;
-      if(comEdicoes && Object.prototype.hasOwnProperty.call(estado.financas.diario, k)){ d = estado.financas.diario[k]; diarioAlterado = true; alterados++; }
-      saldo = saldo + e - (s + d);
-      E += e; S += s; D += d;
-      dias.push({dia, l, e, s, d, saldo, diarioAlterado});
-    }
-    const saidaTotal = S + D;
-    return {mes: plan ? m.mes : nome.toUpperCase(), diario: dPlan, nDias: nd, dias, E, S, D, saidaTotal, performance: E - saidaTotal, saldo31: saldo, alterados, nLanc};
-  });
-}
-const BASE = {};  // planilha pura (usada na conferência)
-const CALC = {};  // planilha + lançamentos e ajustes do usuário (usada na tela)
-ANOS_PLANILHA.forEach(a => { BASE[a] = calcularAno(a, false); });
-function recalcular(){
-  const anos = new Set([...ANOS_PLANILHA, String(new Date().getFullYear())]);
-  estado.financas.lancamentos.forEach(x => anos.add(x.ano));
-  Object.keys(estado.financas.diario).forEach(k => anos.add(k.slice(0, 4)));
-  estado.economia.lancamentos.forEach(x => anos.add(x.ano));
-  ANOS.splice(0, ANOS.length, ...[...anos].sort());
-  IDX_LANC = {};
-  estado.financas.lancamentos.forEach(x => { (IDX_LANC[chaveDia(x.ano, x.mes, x.dia)] ||= []).push(x); });
-  Object.keys(CALC).forEach(a => { delete CALC[a]; });
-  ANOS.forEach(a => {
-    const ant = CALC[String(+a - 1)];
-    CALC[a] = calcularAno(a, true, (!ehPlanilha(a) && ant) ? ant[11].saldo31 : 0);
-  });
-}
+const {pad2, chaveDia} = Nucleo.datas;
+/* As fórmulas ficam no núcleo (js/nucleo/financas.js). O painel usa os mesmos nomes de antes. */
+const motor = Nucleo.financas.criarMotor({dados: DATA, obterEstado: () => estado, anos: ANOS, composicao});
+const {CALC, BASE, MES_VAZIO, diasNoMes, valorPlanilha, diarioPadraoDoDia, calcularAno, recalcular, lancamentos, posHoje} = motor;
 /** Confere o cálculo com os valores da planilha (resultado no console) */
 function verificarPlanilha(){
   if(!TEM_PLANILHA) return {total:0, divergencias:[]};
-  const div = []; let total = 0;
-  ANOS_PLANILHA.forEach(a => BASE[a].forEach((m, i) => {
-    total++;
-    const esp = DATA.conferencia[a][i].map(cent);
-    [m.E, m.S, m.D, m.saidaTotal, m.performance, m.saldo31].forEach((v, k) => { if(v !== esp[k]) div.push(`${m.mes}/${a} campo ${k}: ${v} × ${esp[k]}`); });
-  }));
-  if(div.length) console.warn('verificarPlanilha: divergências', div);
-  else console.info(`verificarPlanilha: ${total}/${total} meses conferem com a planilha`);
-  return {total, divergencias: div};
-}
-/** Lançamentos (da planilha, com edições, e do usuário) de um mês, em ordem de dia */
-function lancamentos(ano, mes){
-  const out = [], plan = ehPlanilha(ano) ? DATA.anos[ano][mes] : MES_VAZIO;
-  for(let dia = 1; dia <= diasNoMes(ano, mes); dia++){
-    const l = plan.lanc[dia] || {}, k = chaveDia(ano, mes, dia);
-    ['e', 's'].forEach(t => {
-      if(l[t] == null) return;
-      const chave = `${k}|${t}`, aj = estado.financas.ajustes[chave];
-      out.push({tipo:t, dia, chave, original:cent(l[t]),
-        valor: aj && !aj.removido ? aj.valor : cent(l[t]),
-        nota: (aj && aj.descricao) || l['n' + t] || (t === 'e' ? 'Entrada' : 'Saída'),
-        comp: aj ? '' : composicao(l['f' + t]), editado: !!aj && !aj.removido, removido: !!(aj && aj.removido)});
-    });
-    (IDX_LANC[k] || []).forEach(x =>
-      out.push({tipo:x.tipo, dia, valor:x.valor, nota:x.descricao || (x.tipo === 'e' ? 'Entrada' : 'Saída'), comp:'', id:x.id}));
-  }
-  return out;
-}
-/** Posição de hoje dentro da planilha (ou o ponto mais próximo) */
-function posHoje(){
-  const h = hoje(), a = String(h.getFullYear());
-  if(ANOS.includes(a)) return {ano:a, mes:h.getMonth(), dia:h.getDate(), dentro:true};
-  if(h < new Date(+ANOS[0], 0, 1)) return {ano:ANOS[0], mes:0, dia:1, dentro:false};
-  return {ano:ANOS[ANOS.length-1], mes:11, dia:31, dentro:false};
+  const r = motor.verificar();
+  if(r.divergencias.length) console.warn('verificarPlanilha: divergências', r.divergencias);
+  else console.info(`verificarPlanilha: ${r.total}/${r.total} meses conferem com a planilha`);
+  return r;
 }
 
 /* ============================================================
@@ -1851,37 +4346,9 @@ $('#hfSaida').addEventListener('click', () => { const p = posHoje(); abrirFormLa
 /* ============================================================
    Economia
    ============================================================ */
-const ANO_ECO_PLAN = DATA.economia ? String(DATA.economia.ano) : null;
-/** Anos com economia: os de Finanças + o da aba Economia da planilha + os com economias adicionadas */
-function anosEconomia(){
-  const s = new Set(ANOS);
-  if(ANO_ECO_PLAN) s.add(ANO_ECO_PLAN);
-  estado.economia.lancamentos.forEach(x => s.add(x.ano));
-  Object.keys(estado.economia.ajustes).forEach(k => s.add(k.slice(0, 4)));
-  return [...s].sort();
-}
+const {ANO_ECO_PLAN, anosEconomia} = motor; // núcleo: js/nucleo/financas.js
 function anoEcoPadrao(){ const a = anosEconomia(); return a.includes(ui.ecoAno) ? ui.ecoAno : a.includes(P.ano) ? P.ano : a[a.length - 1]; }
-/**
- * Economia de um ano, mês a mês:
- *  entradas = valor editado › valor da aba Economia da planilha › soma das entradas de Finanças
- *  economia = valor guardado no mês (editado › planilha › 0) + economias adicionadas
- */
-function dadosEconomia(ano){
-  const plan = ano === ANO_ECO_PLAN ? DATA.economia.linhas : null;
-  let totE = 0, totD = 0;
-  const linhas = MESES.map((_, i) => {
-    const aj = estado.economia.ajustes[`${ano}-${pad2(i + 1)}`] || {};
-    const extras = estado.economia.lancamentos.filter(x => x.ano === ano && x.mes === i);
-    const planD = plan ? cent(plan[i][1]) : null, planE = plan ? cent(plan[i][2]) : 0;
-    const autoD = CALC[ano] ? CALC[ano][i].E : 0;
-    const d = aj.entradas != null ? aj.entradas : (planD != null ? planD : autoD);
-    const base = aj.economia != null ? aj.economia : planE;
-    const e = base + extras.reduce((s, x) => s + x.valor, 0);
-    totD += d; totE += e;
-    return {i, d, e, base, extras, planD, planE, autoD, ajustado: aj.entradas != null || aj.economia != null};
-  });
-  return {ano, linhas, totE, totD};
-}
+const dadosEconomia = motor.dadosEconomia; // entradas › planilha › Finanças; economia = guardado + adicionadas
 const tipEco = l => `<b>${MESES[l.i]}</b>` + (l.d ? `Economia: ${brl0(l.e)}<br>Entradas: ${brl0(l.d)}<br>${fmtPct.format(l.e / l.d)} guardado` : (l.e ? `Economia: ${brl0(l.e)}<br>Sem entradas registradas` : 'Nada registrado'));
 function renderEconomia(){
   const anos = anosEconomia(); ui.ecoAno = anoEcoPadrao();
@@ -1973,18 +4440,10 @@ function abrirEcoMesDeNovo(ano, mes){ dlgEcoMes.close(); abrirEcoMes(ano, mes); 
 /* ============================================================
    Metas (vida, carreira, projetos, estudos…)
    ============================================================ */
-const progressoMeta = m => m.concluida ? 100 : m.etapas.length ? Math.round(m.etapas.filter(e => e.feita).length / m.etapas.length * 100) : m.progresso;
-const metaFeita = m => m.concluida || progressoMeta(m) >= 100;
-const ordemPrazo = (a, b) => (a.prazo || '9999-99-99').localeCompare(b.prazo || '9999-99-99');
-function prazoInfo(m){
-  if(!m.prazo) return null;
-  const dias = difDias(lerData(m.prazo), hoje()), quando = lerData(m.prazo).toLocaleDateString('pt-BR');
-  if(metaFeita(m)) return null;
-  if(dias < 0) return {cls:'atraso', txt:`Atrasada ${-dias} ${dias === -1 ? 'dia' : 'dias'}`};
-  if(dias === 0) return {cls:'alerta', txt:'Vence hoje'};
-  if(dias <= 14) return {cls:'alerta', txt:dias === 1 ? 'Falta 1 dia' : `Faltam ${dias} dias`};
-  return {cls:'', txt:`Até ${quando}`};
-}
+const progressoMeta = Nucleo.metas.progresso;   // núcleo: js/nucleo/metas-habitos.js
+const metaFeita = Nucleo.metas.feita;
+const ordemPrazo = Nucleo.metas.ordemPrazo;
+const prazoInfo = m => Nucleo.metas.prazoInfo(m, hoje());
 function renderMetas(){
   document.querySelectorAll('#metaStatus button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.status === ui.metaStatus)));
   const usadas = CATEGORIAS.filter(c => estado.metas.some(m => m.categoria === c.id));
@@ -2123,8 +4582,8 @@ $('#formMeta').addEventListener('submit', e => {
 /* ============================================================
    Hábitos
    ============================================================ */
-const feito = (id, d) => (estado.historico[chaveData(d)] || []).includes(id);
-function sequencia(id){ let d = hoje(); if(!feito(id, d)) d = somaDias(d, -1); let n = 0; while(feito(id, d)){ n++; d = somaDias(d, -1); } return n; }
+const feito = (id, d) => Nucleo.habitos.feito(estado.historico, id, d);   // núcleo: js/nucleo/metas-habitos.js
+function sequencia(id){ return Nucleo.habitos.sequencia(estado.historico, id, hoje()); }
 function marcar(id, d, valor){
   const k = chaveData(d), s = new Set(estado.historico[k] || []);
   if(valor) s.add(id); else s.delete(id);
@@ -2288,11 +4747,14 @@ $('#btnApagar').addEventListener('click', async () => {
   if(EMBUTIDA){
     if(await confirmar('Apagar tudo?', 'Metas, hábitos, histórico, perfil e tudo o que você lançou ou editou no app serão removidos. A planilha original continua. Exporte um backup antes se quiser guardar. Isso não pode ser desfeito.', 'Apagar tudo', true)){
       estado = estadoVazio(); salvar(); recalcular(); renderAjustes(); avisar('Dados do app apagados.');
+      try{ ['atlas_conversas_v1', 'atlas_ia_config_v1'].forEach(k => localStorage.removeItem(k)); }catch(err){}   // conversas e configuração da IA do ATLAS também
+      if(window.Atlas && Atlas.memoria) await Atlas.memoria.limpar();     // e a memória do ATLAS (IndexedDB)
     }
     return;
   }
   if(await confirmar('Apagar tudo?', 'Tudo será apagado deste aparelho, inclusive a planilha importada, e o app volta para a tela de boas-vindas. Exporte um backup antes se quiser guardar. Isso não pode ser desfeito.', 'Apagar tudo', true)){
-    try{ [CHAVE, CHAVE_PLANILHA, CHAVE_INICIADO].forEach(k => localStorage.removeItem(k)); }catch(err){}
+    try{ [CHAVE, CHAVE_PLANILHA, CHAVE_INICIADO, 'atlas_conversas_v1', 'atlas_ia_config_v1'].forEach(k => localStorage.removeItem(k)); }catch(err){}
+    if(window.Atlas && Atlas.memoria){ try{ await Atlas.memoria.limpar(); }catch(err){} }
     location.replace(location.pathname);
   }
 });
@@ -2304,6 +4766,15 @@ $('#dataTopo').textContent = primeiraMaiuscula(hoje().toLocaleDateString('pt-BR'
 if(!storageOk) mostrarAvisoStorage();
 else{ try{ localStorage.setItem(CHAVE + '_t', '1'); localStorage.removeItem(CHAVE + '_t'); }catch(e){ storageOk = false; mostrarAvisoStorage(); } }
 verificarPlanilha();
+/* ATLAS: assistente offline. Lê os dados financeiros sem alterar nada; a memória (js/atlas/memoria.js)
+   fica num banco próprio do IndexedDB. A janela de conversa só fala com ele por Atlas.assistente.perguntar(texto). */
+if(window.Atlas && Atlas.criar){
+  if(Atlas.criarMemoria) Atlas.memoria = Atlas.criarMemoria();
+  Atlas.assistente = Atlas.criar({dados: DATA, obterEstado: () => estado, memoria: Atlas.memoria || null});
+  /* Fase 4: IA opcional, via intermediário seguro. Sem configuração (ou sem internet), tudo segue offline. */
+  if(Atlas.criarIA){ try{ Atlas.ia = Atlas.criarIA({assistente: Atlas.assistente}); }catch(err){ Atlas.ia = null; } }
+  if(Atlas.montarInterface) Atlas.montarInterface(Atlas.assistente, {ia: Atlas.ia || null});
+}
 irPara();
 })();
 </script>
