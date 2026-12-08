@@ -2632,6 +2632,7 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     limite: 'muitas perguntas em pouco tempo; aguarde um minuto',
     servidor_nao_configurado: 'o intermediário ainda não está configurado',
     provedor_falhou: 'o serviço de IA não respondeu agora',
+    cota_ia: 'a cota gratuita de IA acabou por hoje; tente depois da meia-noite (UTC)',
     resposta_invalida: 'a resposta da IA veio num formato inesperado',
     cancelado: 'você interrompeu a resposta',
     erro: 'houve um problema ao falar com a IA'
@@ -2917,6 +2918,7 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
         if(!r.ok){
           let codigo = ''; try{ codigo = ((await r.json()).erro || {}).codigo || ''; }catch(e){}
           throw falhaIA(r.status === 401 ? 'codigo_invalido' : r.status === 429 ? 'limite'
+            : codigo === 'cota_ia' ? 'cota_ia'
             : (r.status === 503 || codigo === 'provedor_nao_configurado' || codigo === 'servidor_sem_codigo') ? 'servidor_nao_configurado'
             : r.status === 502 ? 'provedor_falhou' : 'erro');
         }
