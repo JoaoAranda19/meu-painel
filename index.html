@@ -1481,6 +1481,65 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     return null;
   }
 
+  /* ---------------- Lançamentos pelo chat ----------------
+     Só o texto digitado pela pessoa é lido aqui (nunca a resposta de um modelo).
+     Um lançamento só é criado quando tipo, valor e data estão claros; o que faltar vira pergunta. */
+  const RE_VERBO_LANC = /\b(adicion(a|ar|e)|lanc(a|ar|e)|registr(a|ar|e)|cadastr(a|ar|e)|anot(a|ar|e)|inclu(i|ir|a))\b/;
+  const RE_OBJ_LANC = /\b(entradas?|saidas?|gastos?|despesas?|receitas?|lancamentos?)\b/;
+  const RE_CANCELAR = /\b(cancela|cancelar|deixa pra la|deixa para la|esquece|nao quero)\b/;
+  const brlLanc = c => new Intl.NumberFormat('pt-BR', {style: 'currency', currency: 'BRL'}).format(c / 100);
+  const PERGUNTA_LANC = {tipo: 'É entrada ou saída?', valor: 'Qual é o valor?', data: 'Para qual dia? Pode ser hoje, ontem ou uma data como 05/12.'};
+  function tipoDoTexto(t){
+    const e = /\b(entradas?|receitas?|recebi|receber)\b/.test(t), s = /\b(saidas?|gastos?|despesas?|paguei|pagar)\b/.test(t);
+    return e && !s ? 'e' : (s && !e ? 's' : null);
+  }
+  function dataValida(ano, mes, dia){
+    const d = new Date(ano, mes - 1, dia);
+    return d.getFullYear() === ano && d.getMonth() === mes - 1 && d.getDate() === dia ? {ano, mes, dia} : null;
+  }
+  /** Data citada: "hoje", "ontem", "dia 5", "05/12" ou "05/12/2026" → {ano, mes (1–12), dia} ou null */
+  function dataDoTexto(t, hoje){
+    const m = t.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?\b/);
+    if(m){
+      const ano = m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : hoje.getFullYear();
+      return dataValida(ano, Number(m[2]), Number(m[1]));
+    }
+    if(/\bhoje\b/.test(t)) return {ano: hoje.getFullYear(), mes: hoje.getMonth() + 1, dia: hoje.getDate()};
+    if(/\bontem\b/.test(t)){ const d = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() - 1); return {ano: d.getFullYear(), mes: d.getMonth() + 1, dia: d.getDate()}; }
+    const dia = t.match(/\bdia (\d{1,2})\b/);
+    return dia ? dataValida(hoje.getFullYear(), hoje.getMonth() + 1, Number(dia[1])) : null;
+  }
+  /** Tira a data do texto antes de procurar o valor ("dia 10" não é R$ 10) */
+  const semData = t => t.replace(/\b\d{1,2}\/\d{1,2}(\/(\d{4}|\d{2}))?\b/g, ' ').replace(/\bdia \d{1,2}\b/g, ' ');
+  /** Descrição depois de "descrição", "referente a", "sobre" ou "nota" (texto original) */
+  function descricaoDoTexto(texto){
+    const m = String(texto || '').match(/\b(?:descri[cç][aã]o|referente a|sobre|nota)\s*[:\-]?\s*(.+)$/i);
+    return m ? m[1].trim().slice(0, 80) : '';
+  }
+  /** Pedido de lançamento: {tipo, valor (centavos), data, descricao, faltando} ou null se o texto não pede um lançamento */
+  function interpretarLancamento(texto, hoje){
+    const t = normalizar(texto || '');
+    if(!RE_VERBO_LANC.test(t) || !RE_OBJ_LANC.test(t)) return null;
+    const l = {tipo: tipoDoTexto(t), valor: extrairValor(semData(t)), data: dataDoTexto(t, hoje), descricao: descricaoDoTexto(texto)};
+    l.faltando = ['tipo', 'valor', 'data'].filter(k => !l[k]);
+    return l;
+  }
+  /** Resposta à pergunta pendente: preenche só o que faltava. preenchido = entendeu algo novo */
+  function completarLancamento(pend, texto, hoje){
+    const t = normalizar(texto || '');
+    const l = {...pend};
+    if(!l.tipo) l.tipo = tipoDoTexto(t);
+    if(!l.valor) l.valor = extrairValor(semData(t));
+    if(!l.data) l.data = dataDoTexto(t, hoje);
+    const preenchido = ['tipo', 'valor', 'data'].some(k => !pend[k] && l[k]);
+    l.faltando = ['tipo', 'valor', 'data'].filter(k => !l[k]);
+    return {lanc: l, preenchido};
+  }
+  function perguntaLancamento(l){
+    const abre = l.faltando.length > 1 ? 'Antes de lançar, preciso de algumas informações. ' : 'Antes de lançar, preciso de uma informação. ';
+    return abre + l.faltando.map(f => PERGUNTA_LANC[f]).join(' ');
+  }
+
   /**
    * Interpreta o texto. Devolve {intencao, ferramenta, entrada} ou {intencao: 'ajuda'}.
    * opcoes.hoje: data de hoje (Date local)
@@ -1569,9 +1628,8 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     'guardando um valor. Experimente: "Quanto tenho disponível?", "Quanto gastei neste mês?", "Como estão minhas metas?", ' +
     '"Como está minha sequência de hábitos?", "Qual é minha projeção até o fim do ano?" ou "Quanto posso gastar se quiser economizar 300?".';
 
-  const ESCRITA = 'Eu só consulto seus dados: não consigo lançar, alterar nem apagar nada pelo ATLAS. ' +
-    'Para adicionar uma entrada ou saída, toque em "Entrada" ou "Saída" na tela Início, ou em "Adicionar entrada" em Finanças. ' +
-    'Metas, hábitos e economias também são criados e editados direto no app.';
+  const ESCRITA = 'Pelo ATLAS eu só lanço entradas e saídas, quando você pede. Metas, hábitos e memórias não são alterados por aqui: ' +
+    'use o próprio app. Para alterar ou excluir um lançamento, toque nele em Finanças.';
 
   /** Monta a resposta em português a partir do resultado da ferramenta */
   function responder(interpretacao, resultado){
@@ -1633,6 +1691,8 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
   }
 
   A.interpretar = interpretar;
+  A.lancamentos = Object.freeze({interpretar: interpretarLancamento, completar: completarLancamento, pergunta: perguntaLancamento,
+    cancelar: t => RE_CANCELAR.test(normalizar(t || '')), brl: brlLanc});
   A.responder = responder;
   A.extrairValor = extrairValor;
   A.extrairMes = extrairMes;
@@ -1661,8 +1721,45 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     const ferramentas = A.criarFerramentas(opcoes);
     const memoria = opcoes.memoria || null;
     const hojeF = opcoes.hoje || raiz.Nucleo.datas.hoje;
+    // opcoes.lancar({tipo, ano, mes (0–11), dia, valor (centavos), descricao}) → {ok}: grava o lançamento no app
+    const lancar = typeof opcoes.lancar === 'function' ? opcoes.lancar : null;
+    let pendente = null;   // lançamento esperando uma informação que faltou (só na memória desta tela)
+
+    function gravar(l){
+      const r = lancar({tipo: l.tipo, ano: String(l.data.ano), mes: l.data.mes - 1, dia: l.data.dia, valor: l.valor, descricao: l.descricao});
+      if(!r || !r.ok) return {intencao: 'lancamento', texto: 'Não consegui salvar esse lançamento neste aparelho. Verifique se o armazenamento do navegador está disponível e tente de novo.'};
+      const quando = `${String(l.data.dia).padStart(2, '0')}/${String(l.data.mes).padStart(2, '0')}/${l.data.ano}`;
+      return {intencao: 'lancamento', texto: `${l.tipo === 'e' ? 'Entrada' : 'Saída'} de ${A.lancamentos.brl(l.valor)} adicionada em ${quando}` +
+        `${l.descricao ? ` (${l.descricao})` : ''}. Para alterar ou excluir, toque nele em Finanças.`};
+    }
+
+    /** Pedido de lançamento: grava quando está completo; senão pergunta o que falta. null = não é lançamento */
+    function tratarLancamento(texto){
+      const hoje = hojeF();
+      if(pendente){
+        if(A.lancamentos.cancelar(texto)){ pendente = null; return {intencao: 'lancamento', texto: 'Tudo bem, não lancei nada.'}; }
+        const c = A.lancamentos.completar(pendente, texto, hoje);
+        pendente = null;
+        if(c.preenchido){
+          if(c.lanc.faltando.length){ pendente = c.lanc; return {intencao: 'lancamento_pendente', texto: A.lancamentos.pergunta(c.lanc)}; }
+          return gravar(c.lanc);
+        }
+        // a resposta não trouxe nada do que faltava: segue como uma mensagem normal
+      }
+      const novo = A.lancamentos.interpretar(texto, hoje);
+      if(!novo) return null;
+      if(novo.faltando.length){ pendente = novo; return {intencao: 'lancamento_pendente', texto: A.lancamentos.pergunta(novo)}; }
+      return gravar(novo);
+    }
+
     /** opcoesPergunta.aprender = false: só responde (usado ao reabrir conversas antigas, para não aprender de novo) */
     function perguntar(texto, opcoesPergunta = {}){
+      // lançar só quando a pessoa pede agora: reabrir uma conversa antiga nunca grava de novo
+      if(lancar && opcoesPergunta.aprender !== false){
+        const lc = tratarLancamento(texto);
+        if(lc) return Object.freeze({texto: lc.texto, intencao: lc.intencao, ferramenta: null, entrada: null, resultado: null,
+          memoria: Object.freeze({aprendidas: [], usadas: [], naoGuardarNoHistorico: false})});
+      }
       const aprender = opcoesPergunta.aprender !== false;
       const ap = memoria && aprender ? memoria.aprender(texto) : null;
       const pergunta = ap ? ap.perguntas : (memoria && A.memoriaRegras ? A.memoriaRegras.analisar(texto, {hoje: hojeF()}).perguntas : texto);
@@ -2954,6 +3051,9 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
         const aviso = config() ? '\n\n(Esta mensagem parece conter senha, token, número de documento ou informação sensível. Por segurança, ela não foi enviada à IA nem guardada no histórico; respondi só com o aparelho.)' : '';
         return Object.freeze({texto: local.texto + aviso, fonte: 'offline', motivo: null, local, ferramentas: [], naoGuardar: true});
       }
+      // lançamento pedido (ou que está esperando uma informação): feito no aparelho, a IA não participa
+      if(local.intencao === 'lancamento' || local.intencao === 'lancamento_pendente')
+        return Object.freeze({texto: local.texto, fonte: 'offline', motivo: null, local, ferramentas: []});
       if(!config()) return offline('sem_config');
       if(!online()) return offline('sem_conexao');
 
@@ -4162,6 +4262,15 @@ function aposEditarFinancas(ano, mes){
   if(viewAtual === 'financas'){ ui.ano = ano; ui.mes = mes; renderFinancas(); }
   else renderView(viewAtual);
 }
+/* ATLAS: lançamento pedido no chat. Mesmo caminho do botão Entrada/Saída (valor em centavos, mês 0–11). */
+function lancarPeloAtlas({tipo, ano, mes, dia, valor, descricao}){
+  if(!['e', 's'].includes(tipo) || !Number.isInteger(valor) || valor < 1 || valor > 100000000000) return {ok: false};
+  const lanc = {id: novoId(), tipo, ano: String(ano), mes, dia, valor, descricao: String(descricao || '').slice(0, 80)};
+  estado.financas.lancamentos.push(lanc);
+  if(!salvar()){ estado.financas.lancamentos.pop(); return {ok: false}; }
+  aposEditarFinancas(lanc.ano, lanc.mes);
+  return {ok: true};
+}
 
 /* --- Nova entrada / saída (criar e editar) e edição de itens da planilha --- */
 const dlgLanc = $('#dlgLanc');
@@ -4781,7 +4890,7 @@ verificarPlanilha();
    fica num banco próprio do IndexedDB. A janela de conversa só fala com ele por Atlas.assistente.perguntar(texto). */
 if(window.Atlas && Atlas.criar){
   if(Atlas.criarMemoria) Atlas.memoria = Atlas.criarMemoria();
-  Atlas.assistente = Atlas.criar({dados: DATA, obterEstado: () => estado, memoria: Atlas.memoria || null});
+  Atlas.assistente = Atlas.criar({dados: DATA, obterEstado: () => estado, memoria: Atlas.memoria || null, lancar: lancarPeloAtlas});
   /* Fase 4: IA opcional, via intermediário seguro. Sem configuração (ou sem internet), tudo segue offline. */
   if(Atlas.criarIA){ try{ Atlas.ia = Atlas.criarIA({assistente: Atlas.assistente}); }catch(err){ Atlas.ia = null; } }
   if(Atlas.montarInterface) Atlas.montarInterface(Atlas.assistente, {ia: Atlas.ia || null});
