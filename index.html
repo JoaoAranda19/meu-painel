@@ -1497,6 +1497,12 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
       return {intencao: 'memoria', ferramenta: null, entrada: catMem ? {categoria: mapa[catMem]} : {}};
     }
 
+    // pedido para ALTERAR dados ("adiciona uma entrada de 1000", "apaga a meta..."): o ATLAS só consulta,
+    // então isso não pode cair numa consulta que responde outra coisa
+    if(/\b(adicion(a|ar|e)|lanc(a|ar|e)|registr(a|ar|e)|cadastr(a|ar|e)|inclu(i|ir|a)|anot(a|ar|e)|coloc(a|ar|e)|cri(a|ar|e)|apag(a|ar|e)|exclu(i|ir|a)|remov(a|er|e)|edit(a|ar|e))\b/.test(t) &&
+       /\b(entradas?|saidas?|lancamentos?|despesas?|gastos?|receitas?|metas?|habitos?|economias?|memorias?)\b/.test(t))
+      return {intencao: 'escrita', ferramenta: null, entrada: {}};
+
     if(/\b(habito|habitos|sequencia|sequencias|streak|ofensiva)\b/.test(t))
       return {intencao: 'habitos', ferramenta: 'consultar_habitos', entrada: {}};
 
@@ -1563,9 +1569,14 @@ dialog[open]{animation:entra var(--t) var(--ease-out)}
     'guardando um valor. Experimente: "Quanto tenho disponível?", "Quanto gastei neste mês?", "Como estão minhas metas?", ' +
     '"Como está minha sequência de hábitos?", "Qual é minha projeção até o fim do ano?" ou "Quanto posso gastar se quiser economizar 300?".';
 
+  const ESCRITA = 'Eu só consulto seus dados: não consigo lançar, alterar nem apagar nada pelo ATLAS. ' +
+    'Para adicionar uma entrada ou saída, toque em "Entrada" ou "Saída" na tela Início, ou em "Adicionar entrada" em Finanças. ' +
+    'Metas, hábitos e economias também são criados e editados direto no app.';
+
   /** Monta a resposta em português a partir do resultado da ferramenta */
   function responder(interpretacao, resultado){
     if(interpretacao.intencao === 'ajuda') return AJUDA;
+    if(interpretacao.intencao === 'escrita') return ESCRITA;
     if(!resultado || !resultado.ok) return `Não consegui consultar isso: ${resultado && resultado.erro ? resultado.erro.mensagem : 'erro desconhecido'}.`;
     const d = resultado.dados;
     switch(interpretacao.intencao){
